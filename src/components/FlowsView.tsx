@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns3,
+  RefreshCw,
   RotateCcw,
   Search,
   X,
@@ -32,6 +33,8 @@ interface FlowsViewProps {
   unit: BandwidthUnit;
   theme: ThemePalette;
   initialSearch?: string;
+  isRefreshing?: boolean;
+  onRefresh?: () => void;
   prefs: ConnectionsTablePrefs;
   onUpdatePrefs: (next: ConnectionsTablePrefs) => Promise<void>;
   onSelectFlow: (flow: EnrichedFlow) => void;
@@ -70,6 +73,8 @@ export function FlowsView({
   unit,
   theme,
   initialSearch = '',
+  isRefreshing = false,
+  onRefresh,
   prefs,
   onUpdatePrefs,
   onSelectFlow,
@@ -83,6 +88,7 @@ export function FlowsView({
   const [page, setPage] = useState(1);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const columnsRef = useRef<HTMLDivElement>(null);
+  const lastVisibleRowCountRef = useRef<number>(10);
   const PAGE_SIZE = 50;
 
   const [localPrefs, setLocalPrefs] = useState<ConnectionsTablePrefs>(prefs);
@@ -234,6 +240,13 @@ export function FlowsView({
     (localPrefs.showDestination && localPrefs.showDestinationRdns);
   const rowHeightClass = hasSubLineMode ? 'h-[46px]' : 'h-[38px]';
 
+  if (!isRefreshing && pagedFlows.length > 0) {
+    lastVisibleRowCountRef.current = Math.max(6, Math.min(pagedFlows.length, 15));
+  }
+  const skeletonRowCount = lastVisibleRowCountRef.current;
+  const skeletonBarClass = theme.isDark ? 'bg-slate-700/60' : 'bg-slate-300/70';
+  const skeletonSubBarClass = theme.isDark ? 'bg-slate-800/70' : 'bg-slate-200/80';
+
   return (
     <div className="space-y-4">
       {/* Filter, Search & Global Column Customization Toolbar */}
@@ -324,6 +337,23 @@ export function FlowsView({
             />
             <span>Show idle{idleCount > 0 ? ` (${idleCount})` : ''}</span>
           </label>
+
+          {onRefresh && (
+            <button
+              type="button"
+              data-testid="flows-refresh-btn"
+              aria-label="Refresh connections"
+              disabled={isRefreshing}
+              onClick={onRefresh}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border app-border app-input app-row-hover app-text-secondary text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>Refresh</span>
+            </button>
+          )}
 
           {/* Global Column Customizer */}
           <div ref={columnsRef} className="relative">
@@ -493,8 +523,109 @@ export function FlowsView({
                 )}
               </tr>
             </thead>
-            <tbody className="divide-y app-border text-xs">
-              {filteredFlows.length === 0 ? (
+            <tbody
+              className="divide-y app-border text-xs"
+              aria-busy={isRefreshing}
+              data-refreshing={isRefreshing ? 'true' : 'false'}
+            >
+              {isRefreshing ? (
+                Array.from({ length: skeletonRowCount }).map((_, idx) => {
+                  const appWidths = ['w-20', 'w-16', 'w-24', 'w-18'];
+                  const devWidths = ['w-28', 'w-24', 'w-32', 'w-24'];
+                  const dstWidths = ['w-32', 'w-28', 'w-36', 'w-24'];
+                  const catWidths = ['w-20', 'w-16', 'w-24', 'w-16'];
+                  const mod = idx % 4;
+                  return (
+                    <tr
+                      key={`skeleton-${idx}`}
+                      data-testid="flows-skeleton-row"
+                      className={rowHeightClass}
+                    >
+                      {localPrefs.showAppProtocol && (
+                        <td className="py-1.5 px-3 align-middle whitespace-nowrap leading-4">
+                          <div
+                            className={`h-3 ${appWidths[mod]} rounded ${skeletonBarClass} animate-pulse`}
+                          />
+                        </td>
+                      )}
+
+                      {localPrefs.showLocalDevice && (
+                        <td className="py-1.5 px-3 align-middle whitespace-nowrap">
+                          <div
+                            className={`h-3 ${devWidths[mod]} rounded ${skeletonBarClass} animate-pulse`}
+                          />
+                          {localPrefs.showLocalIp && (
+                            <div
+                              className={`mt-1 h-2.5 w-20 rounded ${skeletonSubBarClass} animate-pulse`}
+                            />
+                          )}
+                        </td>
+                      )}
+
+                      {localPrefs.showDestination && (
+                        <td className="py-1.5 px-3 align-middle max-w-[300px]">
+                          <div
+                            className={`h-3 ${dstWidths[mod]} rounded ${skeletonBarClass} animate-pulse`}
+                          />
+                          {localPrefs.showDestinationRdns && (
+                            <div
+                              className={`mt-1 h-2.5 w-36 rounded ${skeletonSubBarClass} animate-pulse`}
+                            />
+                          )}
+                        </td>
+                      )}
+
+                      {localPrefs.showDestinationIpPort && (
+                        <td className="py-1.5 px-3 align-middle whitespace-nowrap leading-4">
+                          <div
+                            className={`h-3 w-28 rounded ${skeletonBarClass} animate-pulse`}
+                          />
+                        </td>
+                      )}
+
+                      {localPrefs.showCategory && (
+                        <td className="py-1.5 px-3 align-middle whitespace-nowrap leading-4">
+                          <div
+                            className={`h-3 ${catWidths[mod]} rounded ${skeletonBarClass} animate-pulse`}
+                          />
+                        </td>
+                      )}
+
+                      {localPrefs.showDownload && (
+                        <td className="py-1.5 px-3 align-middle whitespace-nowrap leading-4">
+                          <div
+                            className={`h-3 w-16 ml-auto rounded ${skeletonBarClass} animate-pulse`}
+                          />
+                        </td>
+                      )}
+
+                      {localPrefs.showUpload && (
+                        <td className="py-1.5 px-3 align-middle whitespace-nowrap leading-4">
+                          <div
+                            className={`h-3 w-14 ml-auto rounded ${skeletonBarClass} animate-pulse`}
+                          />
+                        </td>
+                      )}
+
+                      {localPrefs.showTotal && (
+                        <td className="py-1.5 px-3 align-middle whitespace-nowrap leading-4">
+                          <div
+                            className={`h-3 w-14 ml-auto rounded ${skeletonBarClass} animate-pulse`}
+                          />
+                        </td>
+                      )}
+
+                      {localPrefs.showDuration && (
+                        <td className="py-1.5 px-3 align-middle whitespace-nowrap leading-4">
+                          <div
+                            className={`h-3 w-10 ml-auto rounded ${skeletonBarClass} animate-pulse`}
+                          />
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              ) : filteredFlows.length === 0 ? (
                 <tr>
                   <td colSpan={Math.max(1, visibleColCount)} className="py-12 text-center space-y-3">
                     <p className="text-sm app-text-muted">

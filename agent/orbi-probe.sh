@@ -4,7 +4,7 @@ SERVER_HTTP_URL="${ORBIFLOW_HTTP_URL:-http://192.168.1.10:3000/api/ingest}"
 AUTH_TOKEN="${ORBIFLOW_PROBE_TOKEN:-orbi-rbk50-voxel-secret}"
 WAN_IFACE="${ORBIFLOW_WAN_IFACE:-eth0}"
 PROBE_ID="${ORBIFLOW_PROBE_ID:-orbi-rbk50-eth0}"
-INTERVAL_SEC="${ORBIFLOW_INTERVAL:-5}"
+INTERVAL_SEC="${ORBIFLOW_INTERVAL:-3}"
 
 echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null || true
 

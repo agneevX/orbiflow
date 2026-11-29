@@ -12,6 +12,7 @@ export interface ThemePalette {
   id: ThemeId;
   label: string;
   isDark: boolean;
+  themeColor: string;
   rxColor: string;
   txColor: string;
   rxFillTop: string;
@@ -37,6 +38,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     id: 'obsidian',
     label: 'Obsidian',
     isDark: true,
+    themeColor: '#0b0f17',
     rxColor: '#38BDF8',
     txColor: '#34D399',
     rxFillTop: 'rgba(56, 189, 248, 0.22)',
@@ -53,6 +55,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     id: 'catppuccin-mocha',
     label: 'Catppuccin Mocha',
     isDark: true,
+    themeColor: '#11111b',
     rxColor: '#89B4FA',
     txColor: '#A6E3A1',
     rxFillTop: 'rgba(137, 180, 250, 0.24)',
@@ -69,6 +72,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     id: 'dracula-pro',
     label: 'Dracula Pro',
     isDark: true,
+    themeColor: '#1b1a23',
     rxColor: '#80FFEA',
     txColor: '#8AFF80',
     rxFillTop: 'rgba(128, 255, 234, 0.22)',
@@ -85,6 +89,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     id: 'nord',
     label: 'Nord',
     isDark: true,
+    themeColor: '#242933',
     rxColor: '#88C0D0',
     txColor: '#A3BE8C',
     rxFillTop: 'rgba(136, 192, 208, 0.24)',
@@ -101,6 +106,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     id: 'tokyo-night',
     label: 'Tokyo Night',
     isDark: true,
+    themeColor: '#16161e',
     rxColor: '#7AA2F7',
     txColor: '#9ECE6A',
     rxFillTop: 'rgba(122, 162, 247, 0.24)',
@@ -117,6 +123,7 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     id: 'daylight',
     label: 'Daylight Slate',
     isDark: false,
+    themeColor: '#f4f6f9',
     rxColor: '#0284C7',
     txColor: '#059669',
     rxFillTop: 'rgba(2, 132, 199, 0.18)',
@@ -213,13 +220,87 @@ export function getSystemPrefersDark(): boolean {
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
-export function applyThemeToDocument(themeId: ThemeId) {
+export interface ThemeDocumentLike {
+  documentElement: {
+    setAttribute(name: string, value: string): void;
+    classList: {
+      add(token: string): void;
+      remove(token: string): void;
+    };
+  };
+  head?: {
+    querySelectorAll(selector: string): Iterable<{
+      getAttribute(name: string): string | null;
+      setAttribute(name: string, value: string): void;
+      removeAttribute(name: string): void;
+      remove(): void;
+    }>;
+    querySelector(selector: string): {
+      setAttribute(name: string, value: string): void;
+    } | null;
+    appendChild(node: unknown): unknown;
+  } | null;
+  createElement(tagName: string): {
+    setAttribute(name: string, value: string): void;
+    removeAttribute(name: string): void;
+    remove(): void;
+  };
+}
+
+export function syncSafariThemeChrome(theme: ThemePalette, doc: ThemeDocumentLike) {
+  const head = doc.head;
+  if (!head) return;
+
+  // Reconcile <meta name="theme-color"> into a single active non-media tag so Safari's
+  // tab bar immediately matches the active theme regardless of OS dark/light preference.
+  const existingThemeMetas = Array.from(head.querySelectorAll('meta[name="theme-color"]'));
+  let activeMeta = existingThemeMetas.find(
+    (meta) => meta.getAttribute('data-orbiflow-theme-color') === 'true'
+  );
+
+  for (const meta of existingThemeMetas) {
+    if (meta !== activeMeta) {
+      meta.remove();
+    }
+  }
+
+  if (!activeMeta) {
+    const created = doc.createElement('meta');
+    created.setAttribute('name', 'theme-color');
+    created.setAttribute('data-orbiflow-theme-color', 'true');
+    head.appendChild(created);
+    activeMeta = created as typeof existingThemeMetas[number];
+  }
+
+  activeMeta.removeAttribute('media');
+  activeMeta.setAttribute('content', theme.themeColor);
+
+  const statusBarStyle = theme.isDark ? 'black-translucent' : 'default';
+  const existingStatusMeta = head.querySelector(
+    'meta[name="apple-mobile-web-app-status-bar-style"]'
+  );
+  if (existingStatusMeta) {
+    existingStatusMeta.setAttribute('content', statusBarStyle);
+  } else {
+    const createdStatusMeta = doc.createElement('meta');
+    createdStatusMeta.setAttribute('name', 'apple-mobile-web-app-status-bar-style');
+    createdStatusMeta.setAttribute('content', statusBarStyle);
+    head.appendChild(createdStatusMeta);
+  }
+}
+
+export function applyThemeToDocument(
+  themeId: ThemeId,
+  doc: ThemeDocumentLike | undefined = typeof document !== 'undefined' ? document : undefined
+) {
+  if (!doc) return;
   const theme = THEMES[themeId] || THEMES.obsidian;
-  const root = document.documentElement;
+  const root = doc.documentElement;
   root.setAttribute('data-theme', theme.id);
   if (theme.isDark) {
     root.classList.add('dark');
   } else {
     root.classList.remove('dark');
   }
+  syncSafariThemeChrome(theme, doc);
 }

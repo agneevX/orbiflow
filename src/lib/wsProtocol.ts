@@ -295,6 +295,7 @@ export function buildDeltaPayload(
   // View-scoped live payloads (skipped entirely when tab is hidden or on another view!)
   if (needsFlows(sub) && revs.flows !== state.sentRevs.flows) {
     delta.flows = snapshot.flows;
+    if (!delta.probe) delta.probe = snapshot.probe;
     state.sentRevs.flows = revs.flows;
     hasChanges = true;
   }
@@ -307,6 +308,7 @@ export function buildDeltaPayload(
 
   if (needsClientLinks(sub) && revs.clientLinks !== state.sentRevs.clientLinks) {
     delta.clientLinks = filterWireClientLinks(snapshot.clientLinks);
+    if (!delta.probe) delta.probe = snapshot.probe;
     state.sentRevs.clientLinks = revs.clientLinks;
     hasChanges = true;
   }

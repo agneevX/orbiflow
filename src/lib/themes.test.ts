@@ -5,12 +5,14 @@ import {
   DARK_THEMES,
   LIGHT_THEMES,
   THEMES,
+  applyThemeToDocument,
   findAutoThemePair,
   normalizeDarkTheme,
   normalizeLightTheme,
   normalizeThemeMode,
   resolveEffectiveIsDark,
   resolveThemeId,
+  type ThemeDocumentLike,
 } from './themes';
 
 test('normalizeThemeMode validates auto, dark, and light modes', () => {
@@ -71,4 +73,123 @@ test('AUTO_THEME_PAIRS pairs every dark theme with Daylight Slate', () => {
     assert.equal(pair.lightThemeId, 'daylight');
     assert.equal(findAutoThemePair(pair.darkThemeId).id, pair.id);
   }
+});
+
+test('all six themes expose exact canvas-matching Safari themeColor hex values', () => {
+  assert.equal(THEMES.obsidian.themeColor, '#0b0f17');
+  assert.equal(THEMES['catppuccin-mocha'].themeColor, '#11111b');
+  assert.equal(THEMES['dracula-pro'].themeColor, '#1b1a23');
+  assert.equal(THEMES.nord.themeColor, '#242933');
+  assert.equal(THEMES['tokyo-night'].themeColor, '#16161e');
+  assert.equal(THEMES.daylight.themeColor, '#f4f6f9');
+});
+
+test('applyThemeToDocument reconciles Safari theme-color and Apple status-bar metadata across theme switches', () => {
+  interface MockMeta {
+    attrs: Map<string, string>;
+    getAttribute(name: string): string | null;
+    setAttribute(name: string, value: string): void;
+    removeAttribute(name: string): void;
+    remove(): void;
+  }
+
+  const headMetas: MockMeta[] = [];
+  const createMockMeta = (initial: Record<string, string> = {}): MockMeta => {
+    const attrs = new Map<string, string>(Object.entries(initial));
+    const meta: MockMeta = {
+      attrs,
+      getAttribute: (n) => attrs.get(n) ?? null,
+      setAttribute: (n, v) => {
+        attrs.set(n, v);
+      },
+      removeAttribute: (n) => {
+        attrs.delete(n);
+      },
+      remove: () => {
+        const idx = headMetas.indexOf(meta);
+        if (idx >= 0) headMetas.splice(idx, 1);
+      },
+    };
+    return meta;
+  };
+
+  // Seed initial static index.html meta tags (media-scoped dark/light defaults + iOS status bar)
+  headMetas.push(
+    createMockMeta({ name: 'theme-color', content: '#0b0f17', media: '(prefers-color-scheme: dark)' }),
+    createMockMeta({ name: 'theme-color', content: '#f4f6f9', media: '(prefers-color-scheme: light)' }),
+    createMockMeta({ name: 'apple-mobile-web-app-status-bar-style', content: 'black-translucent' })
+  );
+
+  const rootAttrs = new Map<string, string>();
+  const classes = new Set<string>(['dark']);
+  const mockDoc: ThemeDocumentLike = {
+    documentElement: {
+      setAttribute: (n, v) => {
+        rootAttrs.set(n, v);
+      },
+      classList: {
+        add: (token) => {
+          classes.add(token);
+        },
+        remove: (token) => {
+          classes.delete(token);
+        },
+      },
+    },
+    head: {
+      querySelectorAll: (selector) => {
+        if (selector === 'meta[name="theme-color"]') {
+          return headMetas.filter((m) => m.getAttribute('name') === 'theme-color');
+        }
+        return [];
+      },
+      querySelector: (selector) => {
+        if (selector === 'meta[name="apple-mobile-web-app-status-bar-style"]') {
+          return (
+            headMetas.find(
+              (m) => m.getAttribute('name') === 'apple-mobile-web-app-status-bar-style'
+            ) ?? null
+          );
+        }
+        return null;
+      },
+      appendChild: (node) => {
+        headMetas.push(node as MockMeta);
+        return node;
+      },
+    },
+    createElement: () => createMockMeta(),
+  };
+
+  // Switch to Nord: collapses static media tags into one active unmanaged-media theme-color
+  applyThemeToDocument('nord', mockDoc);
+  assert.equal(rootAttrs.get('data-theme'), 'nord');
+  assert.equal(classes.has('dark'), true);
+  let themeMetas = headMetas.filter((m) => m.getAttribute('name') === 'theme-color');
+  assert.equal(themeMetas.length, 1);
+  assert.equal(themeMetas[0].getAttribute('content'), '#242933');
+  assert.equal(themeMetas[0].getAttribute('media'), null);
+  let statusMeta = headMetas.find(
+    (m) => m.getAttribute('name') === 'apple-mobile-web-app-status-bar-style'
+  );
+  assert.equal(statusMeta?.getAttribute('content'), 'black-translucent');
+
+  // Switch to Daylight Slate: updates existing active tag and flips iOS status bar to default
+  applyThemeToDocument('daylight', mockDoc);
+  assert.equal(rootAttrs.get('data-theme'), 'daylight');
+  assert.equal(classes.has('dark'), false);
+  themeMetas = headMetas.filter((m) => m.getAttribute('name') === 'theme-color');
+  assert.equal(themeMetas.length, 1);
+  assert.equal(themeMetas[0].getAttribute('content'), '#f4f6f9');
+  statusMeta = headMetas.find(
+    (m) => m.getAttribute('name') === 'apple-mobile-web-app-status-bar-style'
+  );
+  assert.equal(statusMeta?.getAttribute('content'), 'default');
+
+  // Switch back to Catppuccin Mocha
+  applyThemeToDocument('catppuccin-mocha', mockDoc);
+  themeMetas = headMetas.filter((m) => m.getAttribute('name') === 'theme-color');
+  assert.equal(themeMetas.length, 1);
+  assert.equal(themeMetas[0].getAttribute('content'), '#11111b');
+  assert.equal(statusMeta?.getAttribute('content'), 'black-translucent');
 });

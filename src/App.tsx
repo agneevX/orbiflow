@@ -136,6 +136,87 @@ export default function App() {
   const [selectedFlow, setSelectedFlow] = useState<EnrichedFlow | null>(null);
   const [flowSearchSeed, setFlowSearchSeed] = useState(initialRoute.query);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [flowsRefreshing, setFlowsRefreshing] = useState(false);
+  const flowsRefreshStartRef = useRef<number>(0);
+  const flowsRefreshFinishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flowsRefreshSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevTabForRefreshRef = useRef<NavTab>(initialRoute.tab);
+
+  const clearFlowsRefreshTimers = () => {
+    if (flowsRefreshFinishTimerRef.current) {
+      clearTimeout(flowsRefreshFinishTimerRef.current);
+      flowsRefreshFinishTimerRef.current = null;
+    }
+    if (flowsRefreshSafetyTimerRef.current) {
+      clearTimeout(flowsRefreshSafetyTimerRef.current);
+      flowsRefreshSafetyTimerRef.current = null;
+    }
+  };
+
+  const finishFlowsRefresh = () => {
+    if (flowsRefreshStartRef.current === 0) return;
+    if (flowsRefreshSafetyTimerRef.current) {
+      clearTimeout(flowsRefreshSafetyTimerRef.current);
+      flowsRefreshSafetyTimerRef.current = null;
+    }
+    const elapsed = Date.now() - flowsRefreshStartRef.current;
+    const minSkeletonMs = 200;
+    const remaining = Math.max(0, minSkeletonMs - elapsed);
+    if (flowsRefreshFinishTimerRef.current) {
+      clearTimeout(flowsRefreshFinishTimerRef.current);
+    }
+    if (remaining === 0) {
+      flowsRefreshStartRef.current = 0;
+      setFlowsRefreshing(false);
+    } else {
+      flowsRefreshFinishTimerRef.current = setTimeout(() => {
+        flowsRefreshFinishTimerRef.current = null;
+        flowsRefreshStartRef.current = 0;
+        setFlowsRefreshing(false);
+      }, remaining);
+    }
+  };
+
+  const beginFlowsRefresh = (sendNow = false) => {
+    clearFlowsRefreshTimers();
+    flowsRefreshStartRef.current = Date.now();
+    setFlowsRefreshing(true);
+    flowsRefreshSafetyTimerRef.current = setTimeout(() => {
+      flowsRefreshSafetyTimerRef.current = null;
+      flowsRefreshStartRef.current = 0;
+      setFlowsRefreshing(false);
+    }, 2500);
+
+    if (sendNow) {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'client:subscribe',
+            tab: 'flows',
+            subTab: devicesSubTabRef.current,
+            visible: typeof document === 'undefined' ? true : !document.hidden,
+            forceRefresh: true,
+          })
+        );
+      } else {
+        fetch('/api/state')
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data: DashboardSnapshot | null) => {
+            if (data) {
+              latestSnapshotRef.current = data;
+              if (!pausedRef.current) {
+                setSnapshot(data);
+              }
+            }
+            finishFlowsRefresh();
+          })
+          .catch(() => {
+            finishFlowsRefresh();
+          });
+      }
+    }
+  };
 
   const navigate = (
     tab: NavTab,
@@ -247,8 +328,20 @@ export default function App() {
   }, [paused]);
 
   useEffect(() => {
+    const prevTab = prevTabForRefreshRef.current;
+    prevTabForRefreshRef.current = activeTab;
     activeTabRef.current = activeTab;
     devicesSubTabRef.current = devicesSubTab;
+
+    const enteredFlows = activeTab === 'flows' && prevTab !== 'flows';
+    if (enteredFlows) {
+      beginFlowsRefresh(false);
+    } else if (activeTab !== 'flows') {
+      clearFlowsRefreshTimers();
+      flowsRefreshStartRef.current = 0;
+      setFlowsRefreshing(false);
+    }
+
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(
@@ -257,6 +350,7 @@ export default function App() {
           tab: activeTab,
           subTab: devicesSubTab,
           visible: typeof document === 'undefined' ? true : !document.hidden,
+          ...(enteredFlows ? { forceRefresh: true } : {}),
         })
       );
     }
@@ -350,6 +444,9 @@ export default function App() {
             if (!pausedRef.current) {
               setSnapshot(merged);
             }
+            if (activeTabRef.current === 'flows') {
+              finishFlowsRefresh();
+            }
           } else if (msg.type === 'traffic:delta') {
             const base = latestSnapshotRef.current;
             if (!base) return;
@@ -357,6 +454,11 @@ export default function App() {
             latestSnapshotRef.current = next;
             if (!pausedRef.current) {
               setSnapshot(next);
+            } else if (flowsRefreshStartRef.current > 0 && Array.isArray(msg.data?.flows)) {
+              setSnapshot((prev) => (prev ? { ...prev, flows: next.flows } : prev));
+            }
+            if (Array.isArray(msg.data?.flows)) {
+              finishFlowsRefresh();
             }
           } else if (msg.type === 'traffic:tick') {
             // Backwards-compatible full-snapshot tick fallback
@@ -364,6 +466,9 @@ export default function App() {
             latestSnapshotRef.current = merged;
             if (!pausedRef.current) {
               setSnapshot(merged);
+            }
+            if (activeTabRef.current === 'flows') {
+              finishFlowsRefresh();
             }
           }
         } catch {
@@ -386,6 +491,7 @@ export default function App() {
 
     return () => {
       active = false;
+      clearFlowsRefreshTimers();
       if (retryTimer) clearTimeout(retryTimer);
       if (fallbackFetchTimer) clearTimeout(fallbackFetchTimer);
       if (typeof document !== 'undefined') {
@@ -826,6 +932,8 @@ export default function App() {
               unit={unit}
               theme={activeTheme}
               initialSearch={flowSearchSeed}
+              isRefreshing={flowsRefreshing}
+              onRefresh={() => beginFlowsRefresh(true)}
               prefs={
                 snapshot.serverConfig.tablePreferences?.connections ||
                 DEFAULT_TABLE_PREFERENCES.connections

@@ -299,6 +299,11 @@ async function startServer() {
     client.send(JSON.stringify({ type: 'traffic:delta', data: delta }));
   };
 
+  let lastTelemetryBroadcastAt = 0;
+  let telemetryBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
+  const MIN_TELEMETRY_BROADCAST_MS = 2_200;
+  const TARGET_TELEMETRY_PACE_MS = 3_000;
+
   const broadcastDashboardDelta = (forceProbeKpis = false) => {
     if (dashboardWss.clients.size === 0) return;
     const snap = engine.getSnapshot();
@@ -308,9 +313,33 @@ async function startServer() {
     }
   };
 
+  const scheduleTelemetryBroadcast = () => {
+    const now = Date.now();
+    const elapsed = now - lastTelemetryBroadcastAt;
+    if (elapsed >= MIN_TELEMETRY_BROADCAST_MS) {
+      if (telemetryBroadcastTimer) {
+        clearTimeout(telemetryBroadcastTimer);
+        telemetryBroadcastTimer = null;
+      }
+      lastTelemetryBroadcastAt = now;
+      broadcastDashboardDelta(true);
+      return;
+    }
+    if (telemetryBroadcastTimer) return;
+    const delay = Math.max(250, TARGET_TELEMETRY_PACE_MS - elapsed);
+    telemetryBroadcastTimer = setTimeout(() => {
+      telemetryBroadcastTimer = null;
+      lastTelemetryBroadcastAt = Date.now();
+      broadcastDashboardDelta(true);
+    }, delay);
+  };
+
   const satellitePoller = new SatelliteSshPoller((satellites) => {
     engine.setSshSatellites(satellites);
-    broadcastDashboardDelta(false);
+    const activelyTicking = engine.hasActiveLiveProbe() || engine.isSimulatorEnabled();
+    if (!activelyTicking) {
+      broadcastDashboardDelta(false);
+    }
   });
 
   if (initialSatellites.length > 0) {
@@ -496,7 +525,7 @@ async function startServer() {
     syncStatsAndPersist();
     storage.saveState(engine.getExportableState());
 
-    broadcastDashboardDelta(true);
+    scheduleTelemetryBroadcast();
     dispatchAlertsAsync(newAlerts);
   };
 
@@ -546,6 +575,20 @@ async function startServer() {
     return Math.round(rawTs);
   };
 
+  const activeProbeSocketsById = new Map<string, WebSocket>();
+
+  const claimProbeSocket = (probeId: string, ws: WebSocket) => {
+    const existing = activeProbeSocketsById.get(probeId);
+    if (existing && existing !== ws) {
+      try {
+        existing.terminate();
+      } catch {
+        // Ignore already-closed stale probe socket
+      }
+    }
+    activeProbeSocketsById.set(probeId, ws);
+  };
+
   ingestWss.on('connection', (ws) => {
     let connectedProbeId = 'router-wan';
 
@@ -554,6 +597,7 @@ async function startServer() {
         const msg = JSON.parse(raw.toString());
         if (msg.type === 'probe:hello') {
           connectedProbeId = msg.probeId || connectedProbeId;
+          claimProbeSocket(connectedProbeId, ws);
           return;
         }
         if (msg.type === 'probe:snapshot' && msg.data) {
@@ -563,6 +607,7 @@ async function startServer() {
             timestamp: normalizeLiveTimestamp(msg.data.timestamp),
           };
           connectedProbeId = snap.probeId || connectedProbeId;
+          claimProbeSocket(connectedProbeId, ws);
           handleIngestSnapshot(snap);
         }
       } catch {
@@ -571,9 +616,12 @@ async function startServer() {
     });
 
     ws.on('close', () => {
-      const offlineAlerts = engine.markProbeDisconnected(connectedProbeId);
-      broadcastDashboardDelta(true);
-      dispatchAlertsAsync(offlineAlerts);
+      if (activeProbeSocketsById.get(connectedProbeId) === ws) {
+        activeProbeSocketsById.delete(connectedProbeId);
+        const offlineAlerts = engine.markProbeDisconnected(connectedProbeId);
+        broadcastDashboardDelta(true);
+        dispatchAlertsAsync(offlineAlerts);
+      }
     });
   });
 
@@ -600,6 +648,14 @@ async function startServer() {
           const cur = dashboardClients.get(ws);
           if (!cur) return;
           cur.sub = parseClientSubscription(msg);
+          if (msg.forceRefresh === true) {
+            if (cur.sub.tab === 'flows') cur.sentRevs.flows = -1;
+            if (cur.sub.tab === 'overview') cur.sentRevs.clientLinks = -1;
+            if (cur.sub.tab === 'hosts') {
+              cur.sentRevs.hosts = -1;
+              cur.sentRevs.topology = -1;
+            }
+          }
           sendDeltaToClient(ws, engine.getSnapshot(), engine.getRevisions(), false);
         }
       } catch {
@@ -1084,6 +1140,7 @@ async function startServer() {
 
   process.on('SIGTERM', () => {
     if (simTimer) clearInterval(simTimer);
+    if (telemetryBroadcastTimer) clearTimeout(telemetryBroadcastTimer);
     satellitePoller.stopAll();
     serviceDiscovery.stop();
     persistUserConfig();

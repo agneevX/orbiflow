@@ -1904,30 +1904,59 @@ def detect_conntrack_path():
     return None
 
 
-def _is_private_conntrack_line(line):
+def _parse_conntrack_summary(line):
+    proto = ""
     src_ip = ""
     dst_ip = ""
-    for tok in line.split():
-        if tok.startswith("src=") and not src_ip:
-            src_ip = tok[4:]
-        elif tok.startswith("dst=") and not dst_ip:
-            dst_ip = tok[4:]
-            if src_ip:
-                break
-    return is_private_lan_ip(src_ip) and is_private_lan_ip(dst_ip)
+    sport = ""
+    dport = ""
+    total_bytes = 0
+    seen_bytes = 0
+    parts = line.split()
+    for tok in parts:
+        if not proto and tok in ("tcp", "udp", "icmp", "icmpv6"):
+            proto = tok
+        elif tok.startswith("src="):
+            if not src_ip:
+                src_ip = tok[4:]
+        elif tok.startswith("dst="):
+            if not dst_ip:
+                dst_ip = tok[4:]
+        elif tok.startswith("sport="):
+            if not sport:
+                sport = tok[6:]
+        elif tok.startswith("dport="):
+            if not dport:
+                dport = tok[6:]
+        elif tok.startswith("bytes="):
+            try:
+                total_bytes += int(tok[6:])
+                seen_bytes += 1
+                if seen_bytes >= 2:
+                    break
+            except ValueError:
+                pass
+    if not src_ip or not dst_ip or total_bytes <= 0:
+        return None
+    key = (proto, src_ip, sport, dst_ip, dport)
+    is_lan = is_private_lan_ip(src_ip) and is_private_lan_ip(dst_ip)
+    return key, total_bytes, is_lan
 
 
-def read_conntrack_lines(ct_path, limit=500):
+def read_conntrack_lines(ct_path, prev_bytes=None, limit=500):
     if not ct_path:
-        return []
-    wan_lines = []
-    lan_lines = []
+        return [], {}, 0
     wan_cap = max(100, limit - 100)
     lan_cap = 100
+    prev_map = prev_bytes if isinstance(prev_bytes, dict) else {}
+    next_bytes = {}
+    wan_entries = []
+    lan_entries = []
+    total_valid = 0
     try:
         with open(ct_path, "r") as f:
             for line in f:
-                if "bytes=" not in line or "bytes=0 " in line:
+                if "bytes=" not in line:
                     continue
                 if (
                     "TIME_WAIT" in line
@@ -1941,17 +1970,34 @@ def read_conntrack_lines(ct_path, limit=500):
                 ):
                     continue
                 stripped = line.strip()
-                if _is_private_conntrack_line(stripped):
-                    if len(lan_lines) < lan_cap:
-                        lan_lines.append(stripped)
+                parsed = _parse_conntrack_summary(stripped)
+                if parsed is None:
+                    continue
+                key, total_bytes, is_lan = parsed
+                total_valid += 1
+                next_bytes[key] = total_bytes
+                prev_total = prev_map.get(key)
+                if prev_total is not None and total_bytes >= prev_total:
+                    delta = total_bytes - prev_total
+                    is_new = 0
                 else:
-                    if len(wan_lines) < wan_cap:
-                        wan_lines.append(stripped)
-                if len(wan_lines) >= wan_cap and len(lan_lines) >= lan_cap:
-                    break
+                    delta = 0
+                    is_new = 1 if (prev_total is None and total_bytes >= 1024) else 0
+                rank = (1 if delta > 0 else 0, delta, is_new, total_bytes)
+                if is_lan:
+                    lan_entries.append((rank, stripped))
+                else:
+                    wan_entries.append((rank, stripped))
     except OSError:
         pass
-    return lan_lines + wan_lines
+    if len(wan_entries) > wan_cap:
+        wan_entries.sort(key=lambda item: item[0], reverse=True)
+        wan_entries = wan_entries[:wan_cap]
+    if len(lan_entries) > lan_cap:
+        lan_entries.sort(key=lambda item: item[0], reverse=True)
+        lan_entries = lan_entries[:lan_cap]
+    lines = [item[1] for item in lan_entries] + [item[1] for item in wan_entries]
+    return lines, next_bytes, total_valid
 
 
 def read_static_host_info():
@@ -2258,6 +2304,7 @@ def main():
         f"sys_interval={cfg['sys_interval']}s target={cfg['ws_url']}"
     )
 
+    prev_ct_bytes = {}
     next_tick_at = time.monotonic()
     try:
         while running:
@@ -2294,7 +2341,7 @@ def main():
                 # Sample byte counters & conntrack directly on the fixed-rate cadence
                 dev_map = read_proc_net_dev()
                 sample_ts_ms = int(time.time() * 1000)
-                conntrack_lines = read_conntrack_lines(ct_path)
+                conntrack_lines, prev_ct_bytes, total_ct_count = read_conntrack_lines(ct_path, prev_ct_bytes)
                 data = {
                     "probeId": cfg["probe_id"],
                     "timestamp": sample_ts_ms,
@@ -2318,14 +2365,14 @@ def main():
                     last_sent_ports_seq = ports_seq
 
                 if last_sys_refresh == 0.0 or mono_now - last_sys_refresh >= cfg["sys_interval"]:
-                    data["system"] = read_system_metrics(len(conntrack_lines), static_info)
+                    data["system"] = read_system_metrics(total_ct_count or len(conntrack_lines), static_info)
                     last_sys_refresh = mono_now
                     logger.debug(
                         f"System metrics: load={data['system']['load1m']} mem={data['system']['memUsedPct']}%"
                     )
 
                 ws.send_json({"type": "probe:snapshot", "data": data})
-                logger.debug(f"Sent snapshot: flows={len(conntrack_lines)}")
+                logger.debug(f"Sent snapshot: flows={len(conntrack_lines)}/{total_ct_count}")
 
                 # Fixed-rate monotonic schedule keeps tick cadence rock-steady at cfg['interval']s
                 next_tick_at += cfg["interval"]
