@@ -1,5 +1,9 @@
-import type { ClientDestinationLink } from '../types/telemetry';
-import { formatBytes, isPrivateIp } from './formatters';
+import type {
+  ClientDestinationLink,
+  FlowSampleSnapshot,
+  TrafficPoint,
+} from '../types/telemetry';
+import { MIN_TANGIBLE_BPS, formatBytes, isPrivateIp } from './formatters';
 
 export interface PositionedFlowNode {
   id: string;
@@ -23,7 +27,6 @@ export interface FlowRibbonGeometry {
   path: string;
   thickness: number;
   color: string;
-  isHeld: boolean;
 }
 
 export interface FlowDiagramLayout {
@@ -34,22 +37,26 @@ export interface FlowDiagramLayout {
   ribbons: FlowRibbonGeometry[];
 }
 
-export interface FlowStabilizerEntry {
-  link: ClientDestinationLink;
-  lastLiveTs: number;
-  lastLiveBps: number;
-}
+export type GraphFlowSelection =
+  | { mode: 'live' }
+  | { mode: 'point'; timestamp: number; rxBps?: number; txBps?: number }
+  | { mode: 'range'; start: number; end: number };
 
-export interface FlowStabilizerState {
-  lastSampleTs: number;
-  entries: Map<string, FlowStabilizerEntry>;
+export interface ResolvedGraphFlows {
+  mode: 'live' | 'point' | 'range';
+  links: ClientDestinationLink[];
+  sampleTimestamp: number;
+  sampleCount: number;
+  sampleRxBps: number;
+  sampleTxBps: number;
+  hasSampleCoverage: boolean;
 }
 
 export const MAX_FLOW_DEVICES = 3;
 export const MAX_FLOW_DESTINATIONS = 5;
-export const MIN_LIVE_FLOW_BPS = 512;
-export const FLOW_PAUSE_GRACE_MS = 6_500;
+export const MIN_LIVE_FLOW_BPS = MIN_TANGIBLE_BPS;
 export const FLOW_NODE_WIDTH = 180;
+export const POINT_MATCH_TOLERANCE_MS = 6_000;
 
 export function isInternetFlowLink(link: ClientDestinationLink): boolean {
   if (link.scope === 'lan') return false;
@@ -57,6 +64,235 @@ export function isInternetFlowLink(link: ClientDestinationLink): boolean {
   if (link.category === 'Local Network') return false;
   if (link.dstIp && isPrivateIp(link.dstIp)) return false;
   return true;
+}
+
+function filterLiveInternetLinks(links: ClientDestinationLink[]): ClientDestinationLink[] {
+  return links
+    .filter((l) => isInternetFlowLink(l) && l.totalBps >= MIN_LIVE_FLOW_BPS)
+    .sort((a, b) => b.totalBps - a.totalBps || b.totalBytes - a.totalBytes);
+}
+
+/**
+ * Pure, deterministic resolver that binds the Flows diagram strictly 1:1 to the
+ * Internet traffic graph above:
+ * - `'live'`: returns the exact internet flow links recorded for the newest graph sample
+ *   (zero ghost-holding, zero fabricated decayed speeds, zero 1-tick lag).
+ * - `'point'`: returns the exact flow sample recorded at (or nearest within tolerance of)
+ *   a hovered graph data point.
+ * - `'range'`: aggregates average throughput across every flow sample inside a zoomed/brushed
+ *   graph time range `[start, end]`.
+ */
+export function selectFlowsForGraphView(params: {
+  selection: GraphFlowSelection;
+  flowHistory?: FlowSampleSnapshot[];
+  latestClientLinks: ClientDestinationLink[];
+  latestClientLinksTimestamp?: number;
+  latestGraphPoint?: TrafficPoint | null;
+  fallbackRxBps?: number;
+  fallbackTxBps?: number;
+}): ResolvedGraphFlows {
+  const {
+    selection,
+    flowHistory = [],
+    latestClientLinks,
+    latestClientLinksTimestamp = 0,
+    latestGraphPoint = null,
+    fallbackRxBps = 0,
+    fallbackTxBps = 0,
+  } = params;
+
+  if (selection.mode === 'point') {
+    let bestSample: FlowSampleSnapshot | null = null;
+    let bestDist = Infinity;
+    for (const sample of flowHistory) {
+      const dist = Math.abs(sample.timestamp - selection.timestamp);
+      if (dist <= POINT_MATCH_TOLERANCE_MS && dist < bestDist) {
+        bestDist = dist;
+        bestSample = sample;
+      }
+    }
+
+    // Also allow matching the latest live sample if flowHistory hasn't included it yet
+    if (
+      !bestSample &&
+      latestClientLinksTimestamp > 0 &&
+      Math.abs(latestClientLinksTimestamp - selection.timestamp) <= POINT_MATCH_TOLERANCE_MS
+    ) {
+      return {
+        mode: 'point',
+        links: filterLiveInternetLinks(latestClientLinks),
+        sampleTimestamp: latestClientLinksTimestamp,
+        sampleCount: 1,
+        sampleRxBps: selection.rxBps ?? latestGraphPoint?.rxBps ?? fallbackRxBps,
+        sampleTxBps: selection.txBps ?? latestGraphPoint?.txBps ?? fallbackTxBps,
+        hasSampleCoverage: true,
+      };
+    }
+
+    if (!bestSample) {
+      return {
+        mode: 'point',
+        links: [],
+        sampleTimestamp: selection.timestamp,
+        sampleCount: 0,
+        sampleRxBps: selection.rxBps ?? 0,
+        sampleTxBps: selection.txBps ?? 0,
+        hasSampleCoverage: false,
+      };
+    }
+
+    return {
+      mode: 'point',
+      links: filterLiveInternetLinks(bestSample.links),
+      sampleTimestamp: bestSample.timestamp,
+      sampleCount: 1,
+      sampleRxBps: selection.rxBps ?? bestSample.rxBps,
+      sampleTxBps: selection.txBps ?? bestSample.txBps,
+      hasSampleCoverage: true,
+    };
+  }
+
+  if (selection.mode === 'range') {
+    const start = Math.min(selection.start, selection.end);
+    const end = Math.max(selection.start, selection.end);
+    const matched = flowHistory.filter(
+      (s) => s.timestamp >= start - 2_000 && s.timestamp <= end + 2_000
+    );
+
+    if (matched.length === 0) {
+      return {
+        mode: 'range',
+        links: [],
+        sampleTimestamp: end,
+        sampleCount: 0,
+        sampleRxBps: 0,
+        sampleTxBps: 0,
+        hasSampleCoverage: false,
+      };
+    }
+
+    const aggMap = new Map<
+      string,
+      {
+        clientIp: string;
+        clientName: string;
+        service: string;
+        category: ClientDestinationLink['category'];
+        dstIp?: string;
+        sumRxBps: number;
+        sumTxBps: number;
+        sumTotalBps: number;
+        maxBytes: number;
+        maxFlowCount: number;
+      }
+    >();
+
+    let sumSampleRx = 0;
+    let sumSampleTx = 0;
+
+    for (const sample of matched) {
+      sumSampleRx += sample.rxBps;
+      sumSampleTx += sample.txBps;
+      for (const l of sample.links) {
+        if (!isInternetFlowLink(l) || l.totalBps < MIN_LIVE_FLOW_BPS) continue;
+        const key = `${l.clientIp}=>${l.service}`;
+        const cur = aggMap.get(key) || {
+          clientIp: l.clientIp,
+          clientName: l.clientName,
+          service: l.service,
+          category: l.category,
+          dstIp: l.dstIp,
+          sumRxBps: 0,
+          sumTxBps: 0,
+          sumTotalBps: 0,
+          maxBytes: 0,
+          maxFlowCount: 0,
+        };
+        cur.clientName = l.clientName || cur.clientName;
+        cur.sumRxBps += l.rxBps;
+        cur.sumTxBps += l.txBps;
+        cur.sumTotalBps += l.totalBps;
+        cur.maxBytes = Math.max(cur.maxBytes, l.totalBytes);
+        cur.maxFlowCount = Math.max(cur.maxFlowCount, l.flowCount);
+        aggMap.set(key, cur);
+      }
+    }
+
+    const sampleCount = matched.length;
+    const aggregatedLinks: ClientDestinationLink[] = Array.from(aggMap.values())
+      .map((entry) => ({
+        clientIp: entry.clientIp,
+        clientName: entry.clientName,
+        service: entry.service,
+        category: entry.category,
+        scope: 'internet' as const,
+        dstIp: entry.dstIp,
+        rxBps: Math.round(entry.sumRxBps / sampleCount),
+        txBps: Math.round(entry.sumTxBps / sampleCount),
+        totalBps: Math.round(entry.sumTotalBps / sampleCount),
+        totalBytes: entry.maxBytes,
+        flowCount: entry.maxFlowCount,
+      }))
+      .filter((l) => l.totalBps > 0)
+      .sort((a, b) => b.totalBps - a.totalBps || b.totalBytes - a.totalBytes);
+
+    return {
+      mode: 'range',
+      links: aggregatedLinks,
+      sampleTimestamp: matched[matched.length - 1].timestamp,
+      sampleCount,
+      sampleRxBps: Math.round(sumSampleRx / sampleCount),
+      sampleTxBps: Math.round(sumSampleTx / sampleCount),
+      hasSampleCoverage: true,
+    };
+  }
+
+  // Live mode: bind strictly to the latest graph sample (never hold stale ghost links)
+  const targetTs = latestGraphPoint?.timestamp || latestClientLinksTimestamp || 0;
+  let chosenLinks: ClientDestinationLink[] = [];
+  let chosenTs = targetTs;
+  let chosenRx = latestGraphPoint?.rxBps ?? fallbackRxBps;
+  let chosenTx = latestGraphPoint?.txBps ?? fallbackTxBps;
+
+  if (latestGraphPoint && latestClientLinksTimestamp === latestGraphPoint.timestamp) {
+    chosenLinks = latestClientLinks;
+    chosenTs = latestGraphPoint.timestamp;
+  } else if (latestGraphPoint && flowHistory.length > 0) {
+    let matched: FlowSampleSnapshot | null = null;
+    let bestDist = Infinity;
+    for (let i = flowHistory.length - 1; i >= 0; i--) {
+      const sample = flowHistory[i];
+      const dist = Math.abs(sample.timestamp - latestGraphPoint.timestamp);
+      if (dist <= POINT_MATCH_TOLERANCE_MS && dist < bestDist) {
+        bestDist = dist;
+        matched = sample;
+        if (dist === 0) break;
+      }
+    }
+    if (matched) {
+      chosenLinks = matched.links;
+      chosenTs = matched.timestamp;
+    } else if (
+      latestClientLinksTimestamp === 0 ||
+      Math.abs(latestClientLinksTimestamp - latestGraphPoint.timestamp) <= 10_000
+    ) {
+      chosenLinks = latestClientLinks;
+      chosenTs = latestClientLinksTimestamp || latestGraphPoint.timestamp;
+    }
+  } else {
+    chosenLinks = latestClientLinks;
+    chosenTs = latestClientLinksTimestamp || targetTs;
+  }
+
+  return {
+    mode: 'live',
+    links: filterLiveInternetLinks(chosenLinks),
+    sampleTimestamp: chosenTs,
+    sampleCount: chosenTs > 0 ? 1 : 0,
+    sampleRxBps: chosenRx,
+    sampleTxBps: chosenTx,
+    hasSampleCoverage: true,
+  };
 }
 
 /**
@@ -71,112 +307,6 @@ export function pickStableRibbonColor(clientIp: string, palette: string[]): stri
     hash = Math.imul(hash, 16777619);
   }
   return palette[Math.abs(hash) % palette.length];
-}
-
-export function createFlowStabilizerState(): FlowStabilizerState {
-  return {
-    lastSampleTs: 0,
-    entries: new Map(),
-  };
-}
-
-/**
- * Stabilizes live internet flow links across 3-second telemetry ticks without hiding
- * live throughput changes or dropping tab-switch catch-up deltas:
- * - Active links (>= 512 B/s) ALWAYS use their exact instantaneous live throughput so
- *   numbers stay 1:1 with the graph above (zero EMA lag).
- * - Incoming non-empty links are NEVER discarded even when `sampleTimestamp` equals the
- *   previous render's timestamp (fixes tab-switch `client:subscribe` catch-up updates).
- * - Links that pause briefly during chunked transfers (e.g. DASH/HLS video buffering)
- *   are held for up to `FLOW_PAUSE_GRACE_MS` (~2 ticks / 6.5s) at a gently decayed visual
- *   weight, then pruned cleanly once genuinely idle.
- */
-export function stabilizeFlowLinks(
-  prevState: FlowStabilizerState,
-  links: ClientDestinationLink[],
-  sampleTimestamp: number
-): {
-  nextState: FlowStabilizerState;
-  links: Array<ClientDestinationLink & { _isHeld?: boolean }>;
-} {
-  const effectiveTs =
-    typeof sampleTimestamp === 'number' && Number.isFinite(sampleTimestamp) && sampleTimestamp > 0
-      ? sampleTimestamp
-      : prevState.lastSampleTs;
-
-  // If the stream jumped backward or was idle for >20s, start fresh
-  const resetHistory =
-    prevState.lastSampleTs > 0 &&
-    effectiveTs > 0 &&
-    (effectiveTs < prevState.lastSampleTs - 5_000 ||
-      effectiveTs - prevState.lastSampleTs > 20_000);
-
-  const nextEntries = new Map<string, FlowStabilizerEntry>();
-  if (!resetHistory) {
-    for (const [k, v] of prevState.entries.entries()) {
-      nextEntries.set(k, { ...v });
-    }
-  }
-
-  const liveInternetLinks = links.filter(
-    (l) => isInternetFlowLink(l) && l.totalBps >= MIN_LIVE_FLOW_BPS
-  );
-  const liveKeys = new Set<string>();
-  const latestNamesByIp = new Map<string, string>();
-  for (const l of links) {
-    if (l.clientIp && l.clientName) {
-      latestNamesByIp.set(l.clientIp, l.clientName);
-    }
-  }
-
-  for (const l of liveInternetLinks) {
-    const key = `internet:${l.clientIp}=>${l.service}`;
-    liveKeys.add(key);
-    nextEntries.set(key, {
-      link: l,
-      lastLiveTs: effectiveTs,
-      lastLiveBps: l.totalBps,
-    });
-  }
-
-  // Keep recently active links across 1-2 quiet ticks (chunked streaming pauses) and prune stale ones
-  const result: Array<ClientDestinationLink & { _isHeld?: boolean }> = [];
-  for (const [key, entry] of Array.from(nextEntries.entries())) {
-    const refreshedName = latestNamesByIp.get(entry.link.clientIp);
-    const updatedLink =
-      refreshedName && refreshedName !== entry.link.clientName
-        ? { ...entry.link, clientName: refreshedName }
-        : entry.link;
-
-    if (liveKeys.has(key)) {
-      nextEntries.set(key, { ...entry, link: updatedLink });
-      result.push({ ...updatedLink, _isHeld: false });
-      continue;
-    }
-
-    const ageMs = effectiveTs > 0 && entry.lastLiveTs > 0 ? effectiveTs - entry.lastLiveTs : 0;
-    if (ageMs >= 0 && ageMs <= FLOW_PAUSE_GRACE_MS) {
-      // Gently decay held visual weight so live links always outrank paused links
-      const decayFactor = ageMs <= 3_500 ? 0.35 : 0.18;
-      const heldBps = Math.max(MIN_LIVE_FLOW_BPS, Math.round(entry.lastLiveBps * decayFactor));
-      nextEntries.set(key, { ...entry, link: updatedLink });
-      result.push({
-        ...updatedLink,
-        totalBps: heldBps,
-        _isHeld: true,
-      });
-    } else {
-      nextEntries.delete(key);
-    }
-  }
-
-  return {
-    nextState: {
-      lastSampleTs: Math.max(prevState.lastSampleTs, effectiveTs),
-      entries: nextEntries,
-    },
-    links: result,
-  };
 }
 
 /**
@@ -215,7 +345,7 @@ export function computeCenteredAnchorYs(
 }
 
 export function computeFlowDiagramLayout(
-  scopedLinks: Array<ClientDestinationLink & { _isHeld?: boolean }>,
+  scopedLinks: ClientDestinationLink[],
   options: {
     ribbonColors: string[];
     rxColor: string;
@@ -229,20 +359,22 @@ export function computeFlowDiagramLayout(
   const gap = 8;
   const usableH = svgHeight - padY * 2;
 
-  const clientTotals = new Map<string, { name: string; bps: number; bytes: number; liveBps: number }>();
-  for (const l of scopedLinks) {
-    const c = clientTotals.get(l.clientIp) || { name: l.clientName, bps: 0, bytes: 0, liveBps: 0 };
+  const internetLinks = scopedLinks.filter(
+    (l) => isInternetFlowLink(l) && l.totalBps > 0
+  );
+
+  const clientTotals = new Map<string, { name: string; bps: number; bytes: number }>();
+  for (const l of internetLinks) {
+    const c = clientTotals.get(l.clientIp) || { name: l.clientName, bps: 0, bytes: 0 };
     c.name = l.clientName;
     c.bps += l.totalBps;
     c.bytes += l.totalBytes;
-    if (!l._isHeld) c.liveBps += l.totalBps;
     clientTotals.set(l.clientIp, c);
   }
 
   const topClients = Array.from(clientTotals.entries())
     .sort(
       (a, b) =>
-        b[1].liveBps - a[1].liveBps ||
         b[1].bps - a[1].bps ||
         b[1].bytes - a[1].bytes ||
         a[0].localeCompare(b[0])
@@ -250,14 +382,13 @@ export function computeFlowDiagramLayout(
     .slice(0, MAX_FLOW_DEVICES);
 
   const clientSet = new Set(topClients.map(([ip]) => ip));
-  const linksForTopClients = scopedLinks.filter((l) => clientSet.has(l.clientIp));
+  const linksForTopClients = internetLinks.filter((l) => clientSet.has(l.clientIp));
 
-  const serviceTotals = new Map<string, { bps: number; bytes: number; liveBps: number }>();
+  const serviceTotals = new Map<string, { bps: number; bytes: number }>();
   for (const l of linksForTopClients) {
-    const s = serviceTotals.get(l.service) || { bps: 0, bytes: 0, liveBps: 0 };
+    const s = serviceTotals.get(l.service) || { bps: 0, bytes: 0 };
     s.bps += l.totalBps;
     s.bytes += l.totalBytes;
-    if (!l._isHeld) s.liveBps += l.totalBps;
     serviceTotals.set(l.service, s);
   }
 
@@ -267,9 +398,9 @@ export function computeFlowDiagramLayout(
       .filter((l) => l.clientIp === clientIp)
       .sort(
         (a, b) =>
-          (a._isHeld ? 0 : 1) - (b._isHeld ? 0 : 1) === 0
-            ? b.totalBps - a.totalBps || b.totalBytes - a.totalBytes || a.service.localeCompare(b.service)
-            : (b._isHeld ? 0 : 1) - (a._isHeld ? 0 : 1)
+          b.totalBps - a.totalBps ||
+          b.totalBytes - a.totalBytes ||
+          a.service.localeCompare(b.service)
       )[0];
     if (bestForClient) {
       guaranteedServices.add(bestForClient.service);
@@ -278,13 +409,12 @@ export function computeFlowDiagramLayout(
 
   const sortedServices = Array.from(serviceTotals.entries()).sort(
     (a, b) =>
-      b[1].liveBps - a[1].liveBps ||
       b[1].bps - a[1].bps ||
       b[1].bytes - a[1].bytes ||
       a[0].localeCompare(b[0])
   );
 
-  const chosenServices: Array<[string, { bps: number; bytes: number; liveBps: number }]> = [];
+  const chosenServices: Array<[string, { bps: number; bytes: number }]> = [];
   const chosenServiceKeys = new Set<string>();
 
   for (const entry of sortedServices) {
@@ -304,7 +434,6 @@ export function computeFlowDiagramLayout(
   const topServices = chosenServices
     .sort(
       (a, b) =>
-        b[1].liveBps - a[1].liveBps ||
         b[1].bps - a[1].bps ||
         b[1].bytes - a[1].bytes ||
         a[0].localeCompare(b[0])
@@ -395,7 +524,7 @@ export function computeFlowDiagramLayout(
 
   interface RibbonCandidate {
     key: string;
-    link: ClientDestinationLink & { _isHeld?: boolean };
+    link: ClientDestinationLink;
     src: PositionedFlowNode;
     dst: PositionedFlowNode;
     thickness: number;
@@ -478,7 +607,6 @@ export function computeFlowDiagramLayout(
       path: `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`,
       thickness: c.thickness,
       color: c.src.color,
-      isHeld: Boolean(c.link._isHeld),
     };
   });
 

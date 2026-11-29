@@ -6,6 +6,7 @@ import type {
   DetectedSubnet,
   DeviceAlias,
   EnrichedFlow,
+  FlowSampleSnapshot,
   HostSummary,
   LanTrafficSummary,
   NotificationConfig,
@@ -52,6 +53,8 @@ export interface DashboardDelta {
   flows?: EnrichedFlow[];
   hosts?: HostSummary[];
   clientLinks?: ClientDestinationLink[];
+  clientLinksTimestamp?: number;
+  flowHistory?: FlowSampleSnapshot[];
   detectedSubnets?: DetectedSubnet[];
   topology?: TopologyTelemetry;
   rules?: AlertRule[];
@@ -90,6 +93,8 @@ const MAX_CLIENT_HISTORY_POINTS = 1800;
 const MAX_CLIENT_HISTORY_AGE_MS = 65 * 60_000;
 const MAX_CLIENT_ROLLUP_POINTS = 360;
 const MAX_CLIENT_ROLLUP_AGE_MS = 6 * 60 * 60_000;
+const MAX_CLIENT_FLOW_HISTORY_POINTS = 120;
+const MAX_WIRE_FLOW_HISTORY_INIT = 100;
 const STATS_THROTTLE_MS = 15_000;
 
 export function parseClientSubscription(raw: {
@@ -125,6 +130,16 @@ function needsTopology(sub: ClientSubscription): boolean {
 function filterWireClientLinks(links: ClientDestinationLink[]): ClientDestinationLink[] {
   // Overview & ClientFlowDiagram strictly display Internet links; omit LAN-only links from WS wire
   return links.filter((l) => l.scope !== 'lan' && l.category !== 'Local Network').slice(0, 15);
+}
+
+function compactWireFlowHistory(history?: FlowSampleSnapshot[]): FlowSampleSnapshot[] {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  return history.slice(-MAX_WIRE_FLOW_HISTORY_INIT).map((sample) => ({
+    timestamp: sample.timestamp,
+    rxBps: sample.rxBps,
+    txBps: sample.txBps,
+    links: filterWireClientLinks(sample.links).slice(0, 8),
+  }));
 }
 
 const EMPTY_TOPOLOGY: TopologyTelemetry = {
@@ -183,6 +198,8 @@ export function buildInitPayload(
     flows: includeFlows ? snapshot.flows : [],
     hosts: includeHosts ? snapshot.hosts : [],
     clientLinks: includeLinks ? filterWireClientLinks(snapshot.clientLinks) : [],
+    clientLinksTimestamp: includeLinks ? (snapshot.clientLinksTimestamp ?? lastHistoryTs) : 0,
+    flowHistory: includeLinks ? compactWireFlowHistory(snapshot.flowHistory) : [],
     topology: includeTopology ? snapshot.topology : EMPTY_TOPOLOGY,
   };
 
@@ -307,7 +324,15 @@ export function buildDeltaPayload(
   }
 
   if (needsClientLinks(sub) && revs.clientLinks !== state.sentRevs.clientLinks) {
+    const wasCatchUp = state.sentRevs.clientLinks === -1;
+    const newestHistoryTs =
+      snapshot.history.length > 0 ? snapshot.history[snapshot.history.length - 1].timestamp : 0;
     delta.clientLinks = filterWireClientLinks(snapshot.clientLinks);
+    delta.clientLinksTimestamp = snapshot.clientLinksTimestamp || newestHistoryTs;
+    // Only send compact recent flowHistory once when entering/returning to Overview; regular 3s ticks append incrementally
+    if (wasCatchUp && snapshot.flowHistory && snapshot.flowHistory.length > 0) {
+      delta.flowHistory = compactWireFlowHistory(snapshot.flowHistory);
+    }
     if (!delta.probe) delta.probe = snapshot.probe;
     state.sentRevs.clientLinks = revs.clientLinks;
     hasChanges = true;
@@ -441,6 +466,47 @@ export function applyDashboardDelta(
         ? undefined
         : delta.lanSummary;
 
+  const nextClientLinks = delta.clientLinks ?? prev.clientLinks;
+  const nextClientLinksTimestamp =
+    delta.clientLinksTimestamp ??
+    (delta.clientLinks !== undefined
+      ? (nextHistory.length > 0 ? nextHistory[nextHistory.length - 1].timestamp : prev.clientLinksTimestamp ?? 0)
+      : prev.clientLinksTimestamp);
+
+  let nextFlowHistory = prev.flowHistory ?? [];
+  if (delta.flowHistory) {
+    nextFlowHistory = delta.flowHistory.slice(-MAX_CLIENT_FLOW_HISTORY_POINTS);
+  } else if (delta.clientLinks !== undefined && nextClientLinksTimestamp && nextClientLinksTimestamp > 0) {
+    const matchedPoint =
+      nextHistory.length > 0 && nextHistory[nextHistory.length - 1].timestamp === nextClientLinksTimestamp
+        ? nextHistory[nextHistory.length - 1]
+        : null;
+    const sampleRx = matchedPoint?.rxBps ?? delta.kpis?.rxBps ?? prev.kpis.rxBps;
+    const sampleTx = matchedPoint?.txBps ?? delta.kpis?.txBps ?? prev.kpis.txBps;
+    const entry: FlowSampleSnapshot = {
+      timestamp: nextClientLinksTimestamp,
+      rxBps: sampleRx,
+      txBps: sampleTx,
+      links: filterWireClientLinks(nextClientLinks).slice(0, 10),
+    };
+    const updated = nextFlowHistory.slice();
+    const last = updated.length > 0 ? updated[updated.length - 1] : null;
+    if (!last || entry.timestamp > last.timestamp) {
+      updated.push(entry);
+    } else if (entry.timestamp === last.timestamp) {
+      updated[updated.length - 1] = entry;
+    }
+    const cutoff = entry.timestamp - MAX_CLIENT_HISTORY_AGE_MS;
+    let drop = 0;
+    while (
+      updated.length - drop > MAX_CLIENT_FLOW_HISTORY_POINTS ||
+      (drop < updated.length && updated[drop].timestamp < cutoff)
+    ) {
+      drop += 1;
+    }
+    nextFlowHistory = drop > 0 ? updated.slice(drop) : updated;
+  }
+
   return {
     ...prev,
     probe: delta.probe ?? prev.probe,
@@ -450,7 +516,9 @@ export function applyDashboardDelta(
     rollupHistory: nextRollup,
     flows: delta.flows ?? prev.flows,
     hosts: delta.hosts ?? prev.hosts,
-    clientLinks: delta.clientLinks ?? prev.clientLinks,
+    clientLinks: nextClientLinks,
+    clientLinksTimestamp: nextClientLinksTimestamp,
+    flowHistory: nextFlowHistory,
     detectedSubnets: delta.detectedSubnets ?? prev.detectedSubnets,
     topology: delta.topology ?? prev.topology,
     rules: delta.rules ?? prev.rules,

@@ -1,18 +1,17 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { BandwidthUnit, ClientDestinationLink } from '../types/telemetry';
 import type { ThemePalette } from '../lib/themes';
 import { formatBandwidth, formatBytes } from '../lib/formatters';
 import {
   FLOW_NODE_WIDTH,
   computeFlowDiagramLayout,
-  createFlowStabilizerState,
-  stabilizeFlowLinks,
-  type FlowStabilizerState,
 } from '../lib/flowDiagramLayout';
 
 interface ClientFlowDiagramProps {
   links: ClientDestinationLink[];
   sampleTimestamp?: number;
+  mode?: 'live' | 'point' | 'range';
+  emptyMessage?: string;
   unit: BandwidthUnit;
   theme: ThemePalette;
   onSelectFilter: (query: string) => void;
@@ -21,6 +20,8 @@ interface ClientFlowDiagramProps {
 export function ClientFlowDiagram({
   links,
   sampleTimestamp = 0,
+  mode = 'live',
+  emptyMessage = 'No active internet flows in this sample.',
   unit,
   theme,
   onSelectFilter,
@@ -29,17 +30,14 @@ export function ClientFlowDiagram({
   const [hoveredService, setHoveredService] = useState<string | null>(null);
   const [hoveredLinkKey, setHoveredLinkKey] = useState<string | null>(null);
 
-  const stabilizerRef = useRef<FlowStabilizerState>(createFlowStabilizerState());
-
-  const layout = useMemo(() => {
-    const stabilized = stabilizeFlowLinks(stabilizerRef.current, links, sampleTimestamp);
-    stabilizerRef.current = stabilized.nextState;
-
-    return computeFlowDiagramLayout(stabilized.links, {
-      ribbonColors: theme.ribbonColors,
-      rxColor: theme.rxColor,
-    });
-  }, [links, sampleTimestamp, theme]);
+  const layout = useMemo(
+    () =>
+      computeFlowDiagramLayout(links, {
+        ribbonColors: theme.ribbonColors,
+        rxColor: theme.rxColor,
+      }),
+    [links, theme]
+  );
 
   const activeLink = useMemo(() => {
     if (!hoveredLinkKey) return null;
@@ -50,9 +48,11 @@ export function ClientFlowDiagram({
     return (
       <div
         data-testid="client-flow-empty"
+        data-sample-ts={sampleTimestamp}
+        data-flow-mode={mode}
         className="py-8 text-center text-xs app-text-muted space-y-1.5"
       >
-        <div>Waiting for active internet traffic flows...</div>
+        <div>{emptyMessage}</div>
       </div>
     );
   }
@@ -62,6 +62,8 @@ export function ClientFlowDiagram({
       className="relative"
       data-testid="client-flow-diagram"
       data-scope="internet"
+      data-sample-ts={sampleTimestamp}
+      data-flow-mode={mode}
       data-client-count={layout.clientNodes.length}
       data-ribbon-count={layout.ribbons.length}
     >
@@ -88,8 +90,7 @@ export function ClientFlowDiagram({
                 hoveredClient === r.link.clientIp ||
                 hoveredService === r.link.service;
               const anyHover = Boolean(hoveredLinkKey || hoveredClient || hoveredService);
-              const baseOpacity = r.isHeld ? 0.24 : 0.48;
-              const opacity = anyHover ? (isHighlighted ? 0.85 : 0.1) : baseOpacity;
+              const opacity = anyHover ? (isHighlighted ? 0.85 : 0.1) : 0.5;
 
               return (
                 <path
@@ -124,6 +125,7 @@ export function ClientFlowDiagram({
                   data-testid={`flow-client-node-${n.id}`}
                   data-node-y={n.y}
                   data-node-h={n.height}
+                  data-node-bps={n.bps}
                   transform={`translate(${n.x}, ${n.y})`}
                   className="cursor-pointer"
                   onMouseEnter={() => setHoveredClient(n.id)}
@@ -181,6 +183,7 @@ export function ClientFlowDiagram({
                   data-testid={`flow-service-node-${n.id}`}
                   data-node-y={n.y}
                   data-node-h={n.height}
+                  data-node-bps={n.bps}
                   transform={`translate(${n.x}, ${n.y})`}
                   className="cursor-pointer"
                   onMouseEnter={() => setHoveredService(n.id)}

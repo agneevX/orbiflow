@@ -1959,22 +1959,23 @@ def read_conntrack_lines(ct_path, prev_bytes=None, limit=500):
                 if "bytes=" not in line:
                     continue
                 if (
-                    "TIME_WAIT" in line
-                    or "CLOSE_WAIT" in line
-                    or "FIN_WAIT" in line
-                    or "CLOSE " in line
-                    or "SYN_SENT" in line
+                    "SYN_SENT" in line
                     or "SYN_RECV" in line
                     or "[UNREPLIED]" in line
                     or "src=127.0.0.1 " in line
                 ):
                     continue
+                is_closing = (
+                    "TIME_WAIT" in line
+                    or "CLOSE_WAIT" in line
+                    or "FIN_WAIT" in line
+                    or "CLOSE " in line
+                )
                 stripped = line.strip()
                 parsed = _parse_conntrack_summary(stripped)
                 if parsed is None:
                     continue
                 key, total_bytes, is_lan = parsed
-                total_valid += 1
                 next_bytes[key] = total_bytes
                 prev_total = prev_map.get(key)
                 if prev_total is not None and total_bytes >= prev_total:
@@ -1983,6 +1984,13 @@ def read_conntrack_lines(ct_path, prev_bytes=None, limit=500):
                 else:
                     delta = 0
                     is_new = 1 if (prev_total is None and total_bytes >= 1024) else 0
+                # Drop lingering idle closing sockets, but preserve short-lived burst flows that
+                # transferred data during this tick before transitioning to FIN_WAIT/TIME_WAIT
+                if is_closing:
+                    if delta <= 0 and not (prev_total is None and total_bytes >= 4096):
+                        continue
+                else:
+                    total_valid += 1
                 rank = (1 if delta > 0 else 0, delta, is_new, total_bytes)
                 if is_lan:
                     lan_entries.append((rank, stripped))

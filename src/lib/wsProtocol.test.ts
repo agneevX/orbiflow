@@ -331,3 +331,62 @@ test('applyDashboardDelta is idempotent on duplicate timestamps and prunes histo
   assert.equal(afterPrune.history.length, 1);
   assert.equal(afterPrune.history[0].timestamp, farPoint.timestamp);
 });
+
+test('wsProtocol syncs clientLinksTimestamp and bounded flowHistory for overview while omitting on other tabs', () => {
+  const engine = createSampleEngine();
+  const full = engine.getSnapshot();
+  const revs = engine.getRevisions();
+
+  // Overview init includes compact flowHistory + matching clientLinksTimestamp
+  const overviewInit = buildInitPayload(
+    full,
+    revs,
+    { tab: 'overview', subTab: 'list', visible: true },
+    T0 + 3_000
+  );
+  assert.equal(overviewInit.payload.clientLinksTimestamp, T0 + 3_000);
+  assert.ok((overviewInit.payload.flowHistory?.length ?? 0) >= 1);
+
+  // Flows tab init omits flowHistory to save bandwidth
+  const flowsInit = buildInitPayload(
+    full,
+    revs,
+    { tab: 'flows', subTab: 'list', visible: true },
+    T0 + 3_000
+  );
+  assert.equal(flowsInit.payload.flowHistory?.length ?? 0, 0);
+
+  // Regular tick on overview sends clientLinks + clientLinksTimestamp (NOT full flowHistory resend)
+  engine.ingest({
+    probeId: 'test-probe',
+    timestamp: T0 + 6_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 7_000_000, txBytes: 1_700_000 },
+    arp: [{ ip: '192.168.50.10', mac: 'aa:bb:cc:dd:ee:01', device: 'br0', hostname: 'macbook' }],
+    flows: [
+      {
+        proto: 'tcp',
+        state: 'ESTABLISHED',
+        src: '192.168.50.10',
+        dst: '142.250.190.46',
+        sport: 54321,
+        dport: 443,
+        txBytes: 950_000,
+        rxBytes: 6_500_000,
+      },
+    ],
+  });
+
+  const delta = buildDeltaPayload(engine.getSnapshot(), engine.getRevisions(), overviewInit.state, {
+    now: T0 + 6_000,
+  });
+  assert.ok(delta);
+  assert.equal(delta.clientLinksTimestamp, T0 + 6_000);
+  assert.equal(delta.flowHistory, undefined, 'steady-state ticks must not resend full flowHistory');
+
+  const applied = applyDashboardDelta(overviewInit.payload, delta);
+  assert.equal(applied.clientLinksTimestamp, T0 + 6_000);
+  const lastSample = applied.flowHistory?.[applied.flowHistory.length - 1];
+  assert.equal(lastSample?.timestamp, T0 + 6_000);
+  assert.ok((lastSample?.links.length ?? 0) > 0);
+});

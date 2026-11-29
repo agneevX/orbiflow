@@ -22,6 +22,8 @@ interface ThroughputChartProps {
   theme: ThemePalette;
   longWindow?: boolean;
   height?: number;
+  onHoverPointChange?: (point: TrafficPoint | null) => void;
+  onInspectedRangeChange?: (range: TimeRange | null) => void;
 }
 
 const PAD_RIGHT = 8;
@@ -79,9 +81,15 @@ export function ThroughputChart({
   theme,
   longWindow = false,
   height = 250,
+  onHoverPointChange,
+  onInspectedRangeChange,
 }: ThroughputChartProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const onHoverPointChangeRef = useRef(onHoverPointChange);
+  const onInspectedRangeChangeRef = useRef(onInspectedRangeChange);
+  onHoverPointChangeRef.current = onHoverPointChange;
+  onInspectedRangeChangeRef.current = onInspectedRangeChange;
   const [hoverXRatio, setHoverXRatio] = useState<number | null>(null);
   const [width, setWidth] = useState(800);
 
@@ -250,6 +258,22 @@ export function ThroughputChart({
       isNoData: false,
     };
   }, [hoverXRatio, dragState, windowStart, windowEnd, noDataRanges, plottedPoints, leadingAnchor]);
+
+  const hoveredPoint = hoverInfo && !hoverInfo.isNoData ? hoverInfo.point : null;
+  const hoveredPointTs = hoveredPoint?.timestamp ?? null;
+  useEffect(() => {
+    onHoverPointChangeRef.current?.(hoveredPoint);
+  }, [hoveredPointTs, hoveredPoint]);
+
+  const inspectedStart = inspectedRange?.start ?? null;
+  const inspectedEnd = inspectedRange?.end ?? null;
+  useEffect(() => {
+    onInspectedRangeChangeRef.current?.(
+      inspectedStart !== null && inspectedEnd !== null
+        ? { start: inspectedStart, end: inspectedEnd }
+        : null
+    );
+  }, [inspectedStart, inspectedEnd]);
 
   const clientXToPlot = useCallback(
     (clientX: number) => {
@@ -753,6 +777,7 @@ export function ThroughputChart({
           data-testid="throughput-chart"
           data-zoomed={zoomRange ? 'true' : 'false'}
           data-plotted-points={plottedPoints.length}
+          data-latest-ts={plottedPoints.length > 0 ? plottedPoints[plottedPoints.length - 1].timestamp : 0}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseLeave={() => setHoverXRatio(null)}

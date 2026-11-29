@@ -1,5 +1,6 @@
 import {
   Bell,
+  ChevronDown,
   Cpu,
   Database,
   Globe,
@@ -278,38 +279,44 @@ export function Sidebar({
                     {themeMode === 'auto' ? 'Auto Pair' : 'Dark'}
                   </span>
                 </label>
-                {themeMode === 'auto' ? (
-                  <select
-                    id="theme-palette-select"
-                    data-testid="theme-palette-select"
-                    value={activeAutoPair.id}
-                    onChange={(e) => {
-                      const pair = AUTO_THEME_PAIRS.find((p) => p.id === e.target.value);
-                      if (pair) onSelectAutoThemePair(pair);
-                    }}
-                    className="w-full h-9 app-input border rounded-xl px-2.5 text-xs focus:outline-none focus:border-sky-500"
-                  >
-                    {AUTO_THEME_PAIRS.map((pair) => (
-                      <option key={pair.id} value={pair.id}>
-                        {pair.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <select
-                    id="theme-palette-select"
-                    data-testid="theme-palette-select"
-                    value={activeThemeId}
-                    onChange={(e) => onChangeActiveTheme(e.target.value as ThemeId)}
-                    className="w-full h-9 app-input border rounded-xl px-2.5 text-xs focus:outline-none focus:border-sky-500"
-                  >
-                    {availableThemes.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
+                <div className="relative">
+                  {themeMode === 'auto' ? (
+                    <select
+                      id="theme-palette-select"
+                      data-testid="theme-palette-select"
+                      value={activeAutoPair.id}
+                      onChange={(e) => {
+                        const pair = AUTO_THEME_PAIRS.find((p) => p.id === e.target.value);
+                        if (pair) onSelectAutoThemePair(pair);
+                      }}
+                      className="w-full h-9 appearance-none app-input border rounded-xl pl-2.5 pr-8 text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
+                    >
+                      {AUTO_THEME_PAIRS.map((pair) => (
+                        <option key={pair.id} value={pair.id}>
+                          {pair.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <select
+                      id="theme-palette-select"
+                      data-testid="theme-palette-select"
+                      value={activeThemeId}
+                      onChange={(e) => onChangeActiveTheme(e.target.value as ThemeId)}
+                      className="w-full h-9 appearance-none app-input border rounded-xl pl-2.5 pr-8 text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
+                    >
+                      {availableThemes.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <ChevronDown
+                    className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 app-text-muted"
+                    aria-hidden="true"
+                  />
+                </div>
               </div>
             )}
           </div>

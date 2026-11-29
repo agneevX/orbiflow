@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import { ArrowDownRight, ArrowRight, ArrowUpRight, MonitorSmartphone } from 'lucide-react';
 import type {
   BandwidthUnit,
@@ -6,21 +7,28 @@ import type {
   HostSummary,
   TimeFormat,
   TimeWindow,
+  TrafficPoint,
 } from '../types/telemetry';
 import type { ThemePalette } from '../lib/themes';
 import {
   ALL_TIME_WINDOWS,
   analyzeTimeWindow,
+  type TimeRange,
   type TimeWindowAnalysis,
 } from '../lib/timeWindowUtils';
 import { DEFAULT_FEATURE_VISIBILITY } from '../lib/tablePreferences';
 import { ThroughputChart } from './ThroughputChart';
 import { ClientFlowDiagram } from './ClientFlowDiagram';
 import {
+  selectFlowsForGraphView,
+  type GraphFlowSelection,
+} from '../lib/flowDiagramLayout';
+import {
   computeWindowPeaks,
   formatBandwidth,
   formatBytes,
   formatMbpsAlways,
+  formatTimestamp,
   hasTangibleTraffic,
 } from '../lib/formatters';
 
@@ -53,10 +61,105 @@ export function OverviewView({
   onViewAllFlows,
   onOpenHosts,
 }: OverviewViewProps) {
+  const [hoveredGraphPoint, setHoveredGraphPoint] = useState<TrafficPoint | null>(null);
+  const [inspectedGraphRange, setInspectedGraphRange] = useState<TimeRange | null>(null);
+
   const isLongWindow = timeWindow === '1h' || timeWindow === '3h' || timeWindow === '6h';
   const activeAnalysis =
     windowAvailability[timeWindow] ||
     analyzeTimeWindow(timeWindow, snapshot.history, snapshot.rollupHistory);
+
+  const latestGraphPoint = useMemo(() => {
+    if (snapshot.history.length > 0) {
+      return snapshot.history[snapshot.history.length - 1];
+    }
+    return activeAnalysis.points.length > 0
+      ? activeAnalysis.points[activeAnalysis.points.length - 1]
+      : null;
+  }, [snapshot.history, activeAnalysis.points]);
+
+  const resolvedFlows = useMemo(() => {
+    const selection: GraphFlowSelection = hoveredGraphPoint
+      ? {
+          mode: 'point',
+          timestamp: hoveredGraphPoint.timestamp,
+          rxBps: hoveredGraphPoint.rxBps,
+          txBps: hoveredGraphPoint.txBps,
+        }
+      : inspectedGraphRange
+        ? {
+            mode: 'range',
+            start: inspectedGraphRange.start,
+            end: inspectedGraphRange.end,
+          }
+        : { mode: 'live' };
+
+    return selectFlowsForGraphView({
+      selection,
+      flowHistory: snapshot.flowHistory,
+      latestClientLinks: snapshot.clientLinks,
+      latestClientLinksTimestamp: snapshot.clientLinksTimestamp,
+      latestGraphPoint,
+      fallbackRxBps: snapshot.kpis.rxBps,
+      fallbackTxBps: snapshot.kpis.txBps,
+    });
+  }, [
+    hoveredGraphPoint,
+    inspectedGraphRange,
+    snapshot.flowHistory,
+    snapshot.clientLinks,
+    snapshot.clientLinksTimestamp,
+    latestGraphPoint,
+    snapshot.kpis.rxBps,
+    snapshot.kpis.txBps,
+  ]);
+
+  const flowsSubtitle = useMemo(() => {
+    if (resolvedFlows.mode === 'point' && resolvedFlows.sampleTimestamp > 0) {
+      return `Showing internet flows at ${formatTimestamp(
+        resolvedFlows.sampleTimestamp,
+        false,
+        false,
+        timeFormat
+      )} · ↓ ${formatBandwidth(resolvedFlows.sampleRxBps, unit)} · ↑ ${formatBandwidth(
+        resolvedFlows.sampleTxBps,
+        unit
+      )}`;
+    }
+    if (resolvedFlows.mode === 'range' && inspectedGraphRange) {
+      const startLabel = formatTimestamp(inspectedGraphRange.start, false, false, timeFormat);
+      const endLabel = formatTimestamp(inspectedGraphRange.end, false, false, timeFormat);
+      return `Showing internet flows for ${startLabel} – ${endLabel}${
+        resolvedFlows.sampleCount > 0 ? ` (${resolvedFlows.sampleCount} samples)` : ''
+      }`;
+    }
+    if (resolvedFlows.sampleTimestamp > 0) {
+      return `Synced with latest graph sample · ${formatTimestamp(
+        resolvedFlows.sampleTimestamp,
+        false,
+        false,
+        timeFormat
+      )}`;
+    }
+    return 'Live internet traffic paths from top active local devices';
+  }, [resolvedFlows, inspectedGraphRange, timeFormat, unit]);
+
+  const flowsEmptyMessage = useMemo(() => {
+    if (!resolvedFlows.hasSampleCoverage) {
+      return 'Per-device flow breakdown is retained for the most recent ~6 minutes of live samples.';
+    }
+    const sampleTotalBps = resolvedFlows.sampleRxBps + resolvedFlows.sampleTxBps;
+    if (hasTangibleTraffic(resolvedFlows.sampleRxBps, resolvedFlows.sampleTxBps)) {
+      return `Active WAN traffic (${formatBandwidth(sampleTotalBps, unit)}) — awaiting per-device flow attribution for this sample.`;
+    }
+    if (resolvedFlows.mode === 'point') {
+      return 'No active internet flows recorded at this timestamp.';
+    }
+    if (resolvedFlows.mode === 'range') {
+      return 'No active internet flows recorded in the selected time range.';
+    }
+    return 'No active internet traffic flows in the latest sample.';
+  }, [resolvedFlows, unit]);
 
   const windowPeaks = computeWindowPeaks(activeAnalysis.points, {
     rxBps: snapshot.kpis.rxBps,
@@ -76,7 +179,7 @@ export function OverviewView({
       string,
       { service: string; category: string; bps: number; bytes: number; flows: number }
     >();
-    for (const l of snapshot.clientLinks) {
+    for (const l of resolvedFlows.links) {
       if (l.scope === 'lan' || l.category === 'Local Network') continue;
       const cur = map.get(l.service) || {
         service: l.service,
@@ -256,6 +359,8 @@ export function OverviewView({
           theme={theme}
           longWindow={isLongWindow}
           height={250}
+          onHoverPointChange={setHoveredGraphPoint}
+          onInspectedRangeChange={setInspectedGraphRange}
         />
       </section>
 
@@ -265,8 +370,11 @@ export function OverviewView({
           <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
             <div>
               <h2 className="font-display text-sm font-semibold">Flows</h2>
-              <p className="text-xs app-text-muted mt-0.5">
-                Live internet traffic paths from top active local devices
+              <p
+                data-testid="flows-sync-subtitle"
+                className="text-xs app-text-muted mt-0.5 tabular-nums"
+              >
+                {flowsSubtitle}
               </p>
             </div>
             {featureVisibility.connections && (
@@ -283,12 +391,10 @@ export function OverviewView({
           </div>
 
           <ClientFlowDiagram
-            links={snapshot.clientLinks}
-            sampleTimestamp={
-              snapshot.history.length > 0
-                ? snapshot.history[snapshot.history.length - 1].timestamp
-                : snapshot.probe.lastHeartbeat
-            }
+            links={resolvedFlows.links}
+            sampleTimestamp={resolvedFlows.sampleTimestamp}
+            mode={resolvedFlows.mode}
+            emptyMessage={flowsEmptyMessage}
             unit={unit}
             theme={theme}
             onSelectFilter={onSelectFilter}

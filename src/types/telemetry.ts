@@ -514,6 +514,13 @@ export interface LanTrafficSummary {
   activeInterfaces?: string[];
 }
 
+export interface FlowSampleSnapshot {
+  timestamp: number;
+  rxBps: number;
+  txBps: number;
+  links: ClientDestinationLink[];
+}
+
 export interface DashboardSnapshot {
   probe: ProbeStatus;
   kpis: {
@@ -536,6 +543,8 @@ export interface DashboardSnapshot {
   protocols: ProtocolSummary[];
   remotes: RemoteEndpointSummary[];
   clientLinks: ClientDestinationLink[];
+  clientLinksTimestamp?: number;
+  flowHistory?: FlowSampleSnapshot[];
   topology: TopologyTelemetry;
   rules: AlertRule[];
   alerts: AlertEvent[];

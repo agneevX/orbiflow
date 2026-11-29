@@ -1526,6 +1526,144 @@ test('TrafficMonitorEngine drops idle 0-B/s sockets on close instead of popping 
   assert.equal(tick3.dashboard.flows[0].ended, true);
 });
 
+test('TrafficMonitorEngine attributes brand-new tick-1 internet flows immediately while rejecting stale pre-existing sockets', () => {
+  const engine = new TrafficMonitorEngine();
+  const t0 = 1_700_005_000_000;
+
+  // Baseline tick: quiet WAN
+  engine.ingest({
+    probeId: 'router-wan',
+    timestamp: t0,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 1_000_000, txBytes: 200_000 },
+    arp: [{ ip: '192.168.1.50', mac: 'aa:bb:cc:00:00:50', device: 'br0', hostname: 'macbook' }],
+    flows: [],
+  });
+
+  // Tick 2 (+3s): WAN spikes +9 MB rx; brand-new YouTube flow downloaded 6 MB on its first tick,
+  // while an ancient 500 MB idle socket rotates into the conntrack slice.
+  const { dashboard } = engine.ingest({
+    probeId: 'router-wan',
+    timestamp: t0 + 3_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 10_000_000, txBytes: 500_000 },
+    arp: [{ ip: '192.168.1.50', mac: 'aa:bb:cc:00:00:50', device: 'br0', hostname: 'macbook' }],
+    flows: [
+      {
+        proto: 'tcp',
+        state: 'ESTABLISHED',
+        src: '192.168.1.50',
+        dst: '142.250.190.46',
+        sport: 55100,
+        dport: 443,
+        txBytes: 120_000,
+        rxBytes: 6_000_000,
+      },
+      {
+        proto: 'tcp',
+        state: 'ESTABLISHED',
+        src: '192.168.1.50',
+        dst: '23.246.18.145',
+        sport: 55101,
+        dport: 443,
+        txBytes: 5_000_000,
+        rxBytes: 500_000_000,
+      },
+    ],
+  });
+
+  assert.equal(dashboard.clientLinksTimestamp, t0 + 3_000);
+  // Brand-new 6 MB flow must be credited immediately on tick 1 (2 MB/s rx)
+  const ytLink = dashboard.clientLinks.find((l) => l.dstIp === '142.250.190.46');
+  assert.ok(ytLink, 'brand-new flow should appear in clientLinks immediately on tick 1');
+  assert.equal(ytLink.rxBps, 2_000_000);
+  // Ancient 500 MB socket exceeds WAN tick delta (9 MB) and must NOT pollute clientLinks
+  const staleLink = dashboard.clientLinks.find((l) => l.dstIp === '23.246.18.145');
+  assert.equal(staleLink, undefined, 'pre-existing 500 MB idle socket must be rejected');
+
+  // flowHistory must record the exact matching sample for timestamp t0 + 3_000
+  const lastSample = dashboard.flowHistory?.[dashboard.flowHistory.length - 1];
+  assert.equal(lastSample?.timestamp, t0 + 3_000);
+  assert.equal(lastSample?.links.length, 1);
+  assert.equal(lastSample?.links[0].rxBps, 2_000_000);
+});
+
+test('TrafficMonitorEngine attributes closing-flow bursts on the closing tick and bounds flowHistory to 120 samples', () => {
+  const engine = new TrafficMonitorEngine();
+  const t0 = 1_700_006_000_000;
+
+  engine.ingest({
+    probeId: 'router-wan',
+    timestamp: t0,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 1_000_000, txBytes: 100_000 },
+    arp: [{ ip: '192.168.1.60', mac: 'aa:bb:cc:00:00:60', device: 'br0', hostname: 'iphone' }],
+    flows: [],
+  });
+
+  // Short-lived download opens, fetches 3 MB, and transitions to TIME_WAIT within the same 3s tick
+  const tick2 = engine.ingest({
+    probeId: 'router-wan',
+    timestamp: t0 + 3_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 4_000_000, txBytes: 200_000 },
+    arp: [{ ip: '192.168.1.60', mac: 'aa:bb:cc:00:00:60', device: 'br0', hostname: 'iphone' }],
+    flows: [
+      {
+        proto: 'tcp',
+        state: 'TIME_WAIT',
+        src: '192.168.1.60',
+        dst: '17.253.144.10',
+        sport: 58000,
+        dport: 443,
+        txBytes: 40_000,
+        rxBytes: 3_000_000,
+      },
+    ],
+  });
+
+  // Closing burst appears in tick2's clientLinks (1 MB/s) while NOT polluting active flows table
+  assert.equal(tick2.dashboard.flows.length, 0);
+  assert.equal(tick2.dashboard.clientLinks.length, 1);
+  assert.equal(tick2.dashboard.clientLinks[0].rxBps, 1_000_000);
+
+  // Tick 3: same TIME_WAIT socket lingers with unchanged bytes -> must be dropped (0 clientLinks)
+  const tick3 = engine.ingest({
+    probeId: 'router-wan',
+    timestamp: t0 + 6_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 4_000_000, txBytes: 200_000 },
+    arp: [{ ip: '192.168.1.60', mac: 'aa:bb:cc:00:00:60', device: 'br0', hostname: 'iphone' }],
+    flows: [
+      {
+        proto: 'tcp',
+        state: 'TIME_WAIT',
+        src: '192.168.1.60',
+        dst: '17.253.144.10',
+        sport: 58000,
+        dport: 443,
+        txBytes: 40_000,
+        rxBytes: 3_000_000,
+      },
+    ],
+  });
+  assert.equal(tick3.dashboard.clientLinks.length, 0);
+
+  // Push 135 more ticks and confirm flowHistory never exceeds its 120-sample cap
+  let latestSnap = tick3.dashboard;
+  for (let i = 1; i <= 135; i++) {
+    latestSnap = engine.ingest({
+      probeId: 'router-wan',
+      timestamp: t0 + 6_000 + i * 3_000,
+      source: 'live',
+      iface: { iface: 'eth0', rxBytes: 4_000_000 + i * 100_000, txBytes: 200_000 + i * 10_000 },
+      arp: [],
+      flows: [],
+    }).dashboard;
+  }
+  assert.equal(latestSnap.flowHistory?.length, 120);
+});
+
 
 
 

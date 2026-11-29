@@ -8,6 +8,7 @@ import type {
   DeviceAlias,
   EnrichedFlow,
   EthernetPortMetrics,
+  FlowSampleSnapshot,
   HostSummary,
   InterfaceCounters,
   LanTrafficSummary,
@@ -316,6 +317,9 @@ export class TrafficMonitorEngine {
   private bucketSamples: TrafficPoint[] = [];
 
   private flowRecords = new Map<string, FlowTrackRecord>();
+  private seenClosingFlowBytes = new Map<string, { txBytes: number; rxBytes: number; seenAt: number }>();
+  private flowHistory: FlowSampleSnapshot[] = []; // Sample-indexed internet flow snapshots synced with graph points
+  private readonly maxFlowHistoryPoints = 120; // ~6 minutes at 3s cadence (bounded memory)
   private readonly endedFlowRetentionMs = 5 * 60_000; // Keep ended flows visible for 5m
   private readonly maxActiveSnapshotFlows = 300; // Keep top 300 active flows for browser efficiency
   private readonly maxRetainedEndedFlows = 100;
@@ -443,6 +447,8 @@ export class TrafficMonitorEngine {
       protocols: [],
       remotes: [],
       clientLinks: [],
+      clientLinksTimestamp: 0,
+      flowHistory: [],
       detectedSubnets: [],
       topology: this.buildTopologyTelemetry(),
       rules: this.rules.map((r) => ({ ...r })),
@@ -1199,12 +1205,21 @@ export class TrafficMonitorEngine {
       return resolved ? { ...l, clientName: resolved } : l;
     });
 
+    this.flowHistory = this.flowHistory.map((sample) => ({
+      ...sample,
+      links: sample.links.map((l) => {
+        const resolved = hostNameByIp.get(l.clientIp);
+        return resolved ? { ...l, clientName: resolved } : l;
+      }),
+    }));
+
     this.latestSnapshot = {
       ...this.latestSnapshot,
       hosts: updatedHosts,
       detectedSubnets,
       flows: updatedFlows,
       clientLinks: updatedLinks,
+      flowHistory: [...this.flowHistory],
       deviceAliases: { ...this.deviceAliases },
     };
     this.revisions.hosts += 1;
@@ -1416,6 +1431,7 @@ export class TrafficMonitorEngine {
     }
 
     const now = rawNow;
+    const hadBaseline = this.lastTimestamp > 0 && Boolean(this.lastIface);
     const rawDtSec = this.lastTimestamp > 0 ? (now - this.lastTimestamp) / 1000 : 1;
     const isMicroBurst = this.lastTimestamp > 0 && rawDtSec < 0.5;
     const dtSec = this.lastTimestamp > 0 ? Math.max(0.5, rawDtSec) : 1;
@@ -1448,26 +1464,28 @@ export class TrafficMonitorEngine {
 
     let rxBps = 0;
     let txBps = 0;
+    let wanRxDeltaBytes = 0;
+    let wanTxDeltaBytes = 0;
 
     if (isMicroBurst) {
       // Buffered TCP/WS frames arriving <0.5s apart: keep previous rate rather than dividing by tiny dt
       rxBps = this.lastWanRxBps;
       txBps = this.lastWanTxBps;
     } else if (this.lastIface && this.lastIface.iface === snapshot.iface.iface) {
-      const rxDeltaBytes = computeCounterDelta(
+      wanRxDeltaBytes = computeCounterDelta(
         snapshot.iface.rxBytes,
         this.lastIface.rxBytes,
         dtSec,
         maxPlausibleWanBps
       );
-      const txDeltaBytes = computeCounterDelta(
+      wanTxDeltaBytes = computeCounterDelta(
         snapshot.iface.txBytes,
         this.lastIface.txBytes,
         dtSec,
         maxPlausibleWanBps
       );
-      rxBps = rxDeltaBytes / dtSec;
-      txBps = txDeltaBytes / dtSec;
+      rxBps = wanRxDeltaBytes / dtSec;
+      txBps = wanTxDeltaBytes / dtSec;
     }
 
     this.lastWanRxBps = rxBps;
@@ -1579,42 +1597,130 @@ export class TrafficMonitorEngine {
 
     const seenActiveIds = new Set<string>();
     const activeEnrichedFlows: EnrichedFlow[] = [];
+    // Short-lived/closing flows that transferred tangible bytes during THIS tick are attributed
+    // into THIS tick's clientLinks so WAN graph spikes match Flows below with zero 1-tick lag.
+    const closingBurstFlows: EnrichedFlow[] = [];
+    const nextClosingFlowBytes = new Map<string, { txBytes: number; rxBytes: number; seenAt: number }>();
+
+    const computeFirstTickInternetBps = (
+      rawBytes: number,
+      wanDirDeltaBytes: number
+    ): number => {
+      if (!hadBaseline || isMicroBurst || dtSec > 15) return 0;
+      if (wanDirDeltaBytes <= 0 || rawBytes <= 0) return 0;
+      // Only credit brand-new connections whose cumulative bytes fit plausibly inside this tick's
+      // measured WAN transfer (+small header/framing margin), rejecting ancient idle sockets.
+      const maxPlausibleNewBytes = wanDirDeltaBytes * 1.35 + 16_384;
+      if (rawBytes > maxPlausibleNewBytes) return 0;
+      const rate = Math.round(rawBytes / dtSec);
+      return rate <= maxPlausibleWanBps ? rate : 0;
+    };
 
     for (const raw of rawFlows) {
       const proto = normalizeProtocol(raw.proto);
       const state = normalizeState(raw.state, proto);
       const assured = raw.assured ?? true;
       const id = raw.id || `${proto}:${raw.src}:${raw.sport}->${raw.dst}:${raw.dport}`;
+      const srcIsPrivate = isPrivateIp(raw.src);
+      const dstIsPrivate = isPrivateIp(raw.dst);
+      const isInternetFlow = srcIsPrivate !== dstIsPrivate;
 
       const prev = this.flowRecords.get(id);
       // If a previously ended 5-tuple is reused, treat it as a fresh baseline instead of computing a bogus delta
       const usablePrev = prev && !prev.endedAt ? prev : undefined;
+      const prevClosing = this.seenClosingFlowBytes.get(id);
       const flowDtSec =
         usablePrev && now > usablePrev.lastSeen
           ? Math.max(0.5, (now - usablePrev.lastSeen) / 1000)
           : dtSec;
 
+      const wanForRx = srcIsPrivate ? wanRxDeltaBytes : wanTxDeltaBytes;
+      const wanForTx = srcIsPrivate ? wanTxDeltaBytes : wanRxDeltaBytes;
+
       const flowTxBps = isMicroBurst
         ? (usablePrev?.txBps ?? 0)
         : usablePrev
-          ? Math.round(computeCounterDelta(raw.txBytes, usablePrev.prevTxBytes, flowDtSec) / flowDtSec)
-          : 0;
+          ? Math.round(
+              computeCounterDelta(raw.txBytes, usablePrev.prevTxBytes, flowDtSec, maxPlausibleWanBps) /
+                flowDtSec
+            )
+          : isInternetFlow && !prevClosing
+            ? computeFirstTickInternetBps(raw.txBytes, wanForTx)
+            : 0;
       const flowRxBps = isMicroBurst
         ? (usablePrev?.rxBps ?? 0)
         : usablePrev
-          ? Math.round(computeCounterDelta(raw.rxBytes, usablePrev.prevRxBytes, flowDtSec) / flowDtSec)
-          : 0;
+          ? Math.round(
+              computeCounterDelta(raw.rxBytes, usablePrev.prevRxBytes, flowDtSec, maxPlausibleWanBps) /
+                flowDtSec
+            )
+          : isInternetFlow && !prevClosing
+            ? computeFirstTickInternetBps(raw.rxBytes, wanForRx)
+            : 0;
 
-      // Drop brand-new closing/unestablished sessions, and only retain previously active flows
-      // that actually carried tangible traffic so idle background sockets never pop in on close
+      // Drop brand-new closing/unestablished sessions from active flows table, while still
+      // attributing any tangible final-tick burst bytes into this tick's clientLinks so the
+      // Flows diagram matches the WAN graph spike immediately.
       if (!isActiveConnectionState(state, proto, assured)) {
+        if (nextClosingFlowBytes.size < 500) {
+          nextClosingFlowBytes.set(id, { txBytes: raw.txBytes, rxBytes: raw.rxBytes, seenAt: now });
+        }
+
+        let closingRxBps = flowRxBps;
+        let closingTxBps = flowTxBps;
+        if (!usablePrev && prevClosing && !isMicroBurst) {
+          closingRxBps = Math.round(
+            computeCounterDelta(raw.rxBytes, prevClosing.rxBytes, dtSec, maxPlausibleWanBps) / dtSec
+          );
+          closingTxBps = Math.round(
+            computeCounterDelta(raw.txBytes, prevClosing.txBytes, dtSec, maxPlausibleWanBps) / dtSec
+          );
+        }
+
+        const closingHadTangibleBurst = hasTangibleTraffic(closingRxBps, closingTxBps);
+
+        if (closingHadTangibleBurst && isInternetFlow) {
+          const arpClose = arpByIp.get(raw.src) || arpByIp.get(raw.dst);
+          const dstRdnsClose = !dstIsPrivate && rdnsLookup ? rdnsLookup(raw.dst) : null;
+          const remoteClose = !dstIsPrivate
+            ? describeRemoteIp(raw.dst, dstRdnsClose, proto, raw.dport)
+            : describeRemoteIp(raw.src, rdnsLookup ? rdnsLookup(raw.src) : null, proto, raw.sport);
+          closingBurstFlows.push({
+            id,
+            proto,
+            app: classifyApplication(proto, raw.sport, raw.dport),
+            state,
+            ttl: raw.ttl ?? 0,
+            srcIp: raw.src,
+            srcHost: usablePrev?.flow.srcHost || arpClose?.hostname || raw.src,
+            srcMac: arpClose?.mac ? normalizeMac(arpClose.mac) : undefined,
+            sport: raw.sport,
+            dstIp: raw.dst,
+            dstHost: usablePrev?.flow.dstHost || remoteClose.label,
+            dstService: usablePrev?.flow.dstService || remoteClose.service,
+            dstCategory: usablePrev?.flow.dstCategory || remoteClose.category,
+            dport: raw.dport,
+            txBytes: raw.txBytes,
+            rxBytes: raw.rxBytes,
+            totalBytes: raw.txBytes + raw.rxBytes,
+            txBps: closingTxBps,
+            rxBps: closingRxBps,
+            totalBps: closingTxBps + closingRxBps,
+            assured,
+            firstSeen: prev ? prev.firstSeen : now,
+            lastSeen: now,
+            ended: false,
+          });
+        }
+
         if (prev && !prev.endedAt) {
-          if (!prev.hadTangibleTraffic) {
+          if (!prev.hadTangibleTraffic && !closingHadTangibleBurst) {
             this.flowRecords.delete(id);
             continue;
           }
           const finalTx = Math.max(prev.flow.txBytes, raw.txBytes);
           const finalRx = Math.max(prev.flow.rxBytes, raw.rxBytes);
+          prev.hadTangibleTraffic = true;
           prev.endedAt = now;
           prev.txBps = 0;
           prev.rxBps = 0;
@@ -1640,8 +1746,6 @@ export class TrafficMonitorEngine {
       const shouldResolveExternal = isTangible || !prev;
 
       const arp = arpByIp.get(raw.src) || arpByIp.get(raw.dst);
-      const srcIsPrivate = isPrivateIp(raw.src);
-      const dstIsPrivate = isPrivateIp(raw.dst);
 
       const srcPtr = srcIsPrivate
         ? (lanRdnsLookup ? lanRdnsLookup(raw.src) : null)
@@ -1732,6 +1836,8 @@ export class TrafficMonitorEngine {
 
       activeEnrichedFlows.push(flow);
     }
+
+    this.seenClosingFlowBytes = nextClosingFlowBytes;
 
     // Mark previously active tangible flows that disappeared as ended; drop idle sockets cleanly
     const retainedEndedFlows: EnrichedFlow[] = [];
@@ -2237,18 +2343,11 @@ export class TrafficMonitorEngine {
 
     // Back-populate resolved hostnames into all flows (including retained ended flows)
     // and build live tangible client-destination links cleanly separated by Internet vs LAN scope
-    for (const f of enrichedFlows) {
+    const accumulateFlowIntoClientLinks = (f: EnrichedFlow) => {
       const srcPrivate = isPrivateIp(f.srcIp);
       const dstPrivate = isPrivateIp(f.dstIp);
-      if (srcPrivate && resolvedNameByIp.has(f.srcIp)) {
-        f.srcHost = resolvedNameByIp.get(f.srcIp)!;
-      }
-      if (dstPrivate && resolvedNameByIp.has(f.dstIp)) {
-        f.dstHost = resolvedNameByIp.get(f.dstIp)!;
-      }
-
-      if (f.ended || !hasTangibleTraffic(f.rxBps, f.txBps)) continue;
-      if (!srcPrivate && !dstPrivate) continue;
+      if (f.ended || !hasTangibleTraffic(f.rxBps, f.txBps)) return;
+      if (!srcPrivate && !dstPrivate) return;
 
       // Skip loopback / self-traffic
       if (
@@ -2256,7 +2355,7 @@ export class TrafficMonitorEngine {
         f.srcIp.startsWith('127.') ||
         f.dstIp.startsWith('127.')
       ) {
-        continue;
+        return;
       }
 
       let scope: 'internet' | 'lan';
@@ -2314,6 +2413,22 @@ export class TrafficMonitorEngine {
       existingLink.totalBytes += f.totalBytes;
       existingLink.flowCount += 1;
       clientLinkMap.set(linkKey, existingLink);
+    };
+
+    for (const f of enrichedFlows) {
+      const srcPrivate = isPrivateIp(f.srcIp);
+      const dstPrivate = isPrivateIp(f.dstIp);
+      if (srcPrivate && resolvedNameByIp.has(f.srcIp)) {
+        f.srcHost = resolvedNameByIp.get(f.srcIp)!;
+      }
+      if (dstPrivate && resolvedNameByIp.has(f.dstIp)) {
+        f.dstHost = resolvedNameByIp.get(f.dstIp)!;
+      }
+      accumulateFlowIntoClientLinks(f);
+    }
+
+    for (const cf of closingBurstFlows) {
+      accumulateFlowIntoClientLinks(cf);
     }
 
     // Compute LAN interface summary (e.g., eth1 across all LAN ports, br0, Wi-Fi) strictly excluding WAN traffic
@@ -2464,6 +2579,32 @@ export class TrafficMonitorEngine {
     const lanLinks = allLinksSorted.filter((l) => l.scope === 'lan').slice(0, 8);
     const clientLinks: ClientDestinationLink[] = [...internetLinks, ...lanLinks];
 
+    // Record sample-indexed internet flows in lockstep with the graph point's exact timestamp
+    const flowSample: FlowSampleSnapshot = {
+      timestamp: now,
+      rxBps: Math.round(rxBps),
+      txBps: Math.round(txBps),
+      links: internetLinks.slice(0, 10).map((l) => ({ ...l })),
+    };
+    const lastFlowSample =
+      this.flowHistory.length > 0 ? this.flowHistory[this.flowHistory.length - 1] : null;
+    if (lastFlowSample && lastFlowSample.timestamp === now) {
+      this.flowHistory[this.flowHistory.length - 1] = flowSample;
+    } else {
+      this.flowHistory.push(flowSample);
+    }
+    const flowHistoryCutoff = now - this.maxHistoryAgeMs;
+    let flowDrop = 0;
+    while (
+      this.flowHistory.length - flowDrop > this.maxFlowHistoryPoints ||
+      (flowDrop < this.flowHistory.length && this.flowHistory[flowDrop].timestamp < flowHistoryCutoff)
+    ) {
+      flowDrop += 1;
+    }
+    if (flowDrop > 0) {
+      this.flowHistory = this.flowHistory.slice(flowDrop);
+    }
+
     // Keep long-lived internal maps bounded across days of container uptime
     if (this.knownDeviceKeys.size > 1000) {
       const keep = new Set(
@@ -2517,6 +2658,8 @@ export class TrafficMonitorEngine {
       protocols,
       remotes,
       clientLinks,
+      clientLinksTimestamp: now,
+      flowHistory: [...this.flowHistory],
       detectedSubnets,
       topology: nextTopology,
       rules: this.rules.map((r) => ({ ...r })),

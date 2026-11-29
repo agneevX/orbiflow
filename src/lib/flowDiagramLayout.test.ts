@@ -1,12 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { ClientDestinationLink } from '../types/telemetry';
+import type { ClientDestinationLink, FlowSampleSnapshot } from '../types/telemetry';
 import {
-  FLOW_PAUSE_GRACE_MS,
+  MIN_LIVE_FLOW_BPS,
   computeCenteredAnchorYs,
   computeFlowDiagramLayout,
-  createFlowStabilizerState,
-  stabilizeFlowLinks,
+  selectFlowsForGraphView,
 } from './flowDiagramLayout';
 
 function makeLink(
@@ -73,51 +72,91 @@ test('computeFlowDiagramLayout attaches 1-to-1 ribbons from middle of left node 
   }
 });
 
-test('stabilizeFlowLinks never swallows catch-up links arriving with the same sampleTimestamp', () => {
-  const ts = 1_700_000_000_000;
-  // Mount on Overview while client:subscribe catch-up has not arrived yet (links = [])
-  const mount = stabilizeFlowLinks(createFlowStabilizerState(), [], ts);
-  assert.equal(mount.links.length, 0);
+test('selectFlowsForGraphView in live mode tracks the exact latest graph sample with zero ghost links', () => {
+  const t0 = 1_700_000_000_000;
+  const ytLink = makeLink('192.168.1.10', 'MacBook Pro', 'YouTube', 5_000_000);
+  const lowActiveLink = makeLink('192.168.1.20', 'iPhone', 'iCloud', MIN_LIVE_FLOW_BPS + 32);
 
-  // 15ms later, traffic:delta delivers clientLinks with the EXACT same sampleTimestamp
-  const catchup = stabilizeFlowLinks(
-    mount.nextState,
-    [makeLink('192.168.1.10', 'MacBook Pro', 'YouTube', 3_000_000)],
-    ts
-  );
-  assert.equal(catchup.links.length, 1);
-  assert.equal(catchup.links[0].totalBps, 3_000_000);
-  assert.equal(catchup.links[0]._isHeld, false);
+  const flowHistory: FlowSampleSnapshot[] = [
+    { timestamp: t0, rxBps: 5_000_000, txBps: 200_000, links: [ytLink] },
+    { timestamp: t0 + 3_000, rxBps: 0, txBps: 0, links: [] },
+  ];
+
+  // Live tick at t0 + 3s has empty clientLinks -> MUST NOT hold stale YouTube ghost from t0
+  const quiet = selectFlowsForGraphView({
+    selection: { mode: 'live' },
+    flowHistory,
+    latestClientLinks: [],
+    latestClientLinksTimestamp: t0 + 3_000,
+    latestGraphPoint: { timestamp: t0 + 3_000, rxBps: 0, txBps: 0, activeFlows: 0 },
+  });
+  assert.equal(quiet.mode, 'live');
+  assert.equal(quiet.sampleTimestamp, t0 + 3_000);
+  assert.equal(quiet.links.length, 0, 'quiet tick must not show stale held ghost ribbons');
+
+  // Next tick (+6s) with a new link at MIN_LIVE_FLOW_BPS+32 immediately appears
+  const active = selectFlowsForGraphView({
+    selection: { mode: 'live' },
+    flowHistory: [
+      ...flowHistory,
+      { timestamp: t0 + 6_000, rxBps: 200, txBps: 50, links: [lowActiveLink] },
+    ],
+    latestClientLinks: [lowActiveLink],
+    latestClientLinksTimestamp: t0 + 6_000,
+    latestGraphPoint: { timestamp: t0 + 6_000, rxBps: 200, txBps: 50, activeFlows: 1 },
+  });
+  assert.equal(active.links.length, 1);
+  assert.equal(active.links[0].service, 'iCloud');
+  assert.equal(active.links[0].totalBps, MIN_LIVE_FLOW_BPS + 32);
 });
 
-test('stabilizeFlowLinks preserves exact live throughput, holds across brief chunk pause, and clears when idle', () => {
+test('selectFlowsForGraphView resolves hovered graph points and zoomed ranges accurately', () => {
   const t0 = 1_700_000_000_000;
-  const s1 = stabilizeFlowLinks(
-    createFlowStabilizerState(),
-    [makeLink('192.168.1.10', 'MacBook Pro', 'YouTube', 5_000_000)],
-    t0
-  );
-  assert.equal(s1.links.length, 1);
-  assert.equal(s1.links[0].totalBps, 5_000_000);
-  assert.equal(s1.links[0]._isHeld, false);
+  const yt = makeLink('192.168.1.10', 'MacBook Pro', 'YouTube', 4_000_000);
+  const nf = makeLink('192.168.1.20', 'Apple TV', 'Netflix', 6_000_000);
 
-  // Next tick (+3s): video player pauses between chunks -> links empty temporarily
-  const s2 = stabilizeFlowLinks(s1.nextState, [], t0 + 3_000);
-  assert.equal(s2.links.length, 1, 'should hold link across a single 3s burst pause');
-  assert.equal(s2.links[0]._isHeld, true);
-  assert.ok(s2.links[0].totalBps < 5_000_000);
+  const flowHistory: FlowSampleSnapshot[] = [
+    { timestamp: t0, rxBps: 4_000_000, txBps: 100_000, links: [yt] },
+    { timestamp: t0 + 3_000, rxBps: 6_000_000, txBps: 120_000, links: [nf] },
+    { timestamp: t0 + 6_000, rxBps: 2_000_000, txBps: 50_000, links: [makeLink('192.168.1.10', 'MacBook Pro', 'YouTube', 2_000_000)] },
+  ];
 
-  // Next tick (+6s): live chunk resumes -> immediately displays exact live throughput
-  const s3 = stabilizeFlowLinks(
-    s2.nextState,
-    [makeLink('192.168.1.10', 'MacBook Pro', 'YouTube', 8_200_000)],
-    t0 + 6_000
-  );
-  assert.equal(s3.links.length, 1);
-  assert.equal(s3.links[0].totalBps, 8_200_000);
-  assert.equal(s3.links[0]._isHeld, false);
+  // Hovering t0 returns YouTube's exact sample
+  const hovered = selectFlowsForGraphView({
+    selection: { mode: 'point', timestamp: t0 + 500, rxBps: 4_000_000, txBps: 100_000 },
+    flowHistory,
+    latestClientLinks: flowHistory[2].links,
+    latestClientLinksTimestamp: t0 + 6_000,
+  });
+  assert.equal(hovered.mode, 'point');
+  assert.equal(hovered.hasSampleCoverage, true);
+  assert.equal(hovered.sampleTimestamp, t0);
+  assert.equal(hovered.links.length, 1);
+  assert.equal(hovered.links[0].service, 'YouTube');
 
-  // Truly idle past FLOW_PAUSE_GRACE_MS -> cleanly clears to empty
-  const s4 = stabilizeFlowLinks(s3.nextState, [], t0 + 6_000 + FLOW_PAUSE_GRACE_MS + 1_000);
-  assert.equal(s4.links.length, 0);
+  // Hovering far outside recorded flowHistory reports hasSampleCoverage=false
+  const outOfRange = selectFlowsForGraphView({
+    selection: { mode: 'point', timestamp: t0 - 30 * 60_000 },
+    flowHistory,
+    latestClientLinks: flowHistory[2].links,
+    latestClientLinksTimestamp: t0 + 6_000,
+  });
+  assert.equal(outOfRange.hasSampleCoverage, false);
+  assert.equal(outOfRange.links.length, 0);
+
+  // Zooming across [t0, t0 + 6_000] averages YouTube (4M + 0 + 2M)/3 = 2M and Netflix (0 + 6M + 0)/3 = 2M
+  const ranged = selectFlowsForGraphView({
+    selection: { mode: 'range', start: t0, end: t0 + 6_000 },
+    flowHistory,
+    latestClientLinks: flowHistory[2].links,
+    latestClientLinksTimestamp: t0 + 6_000,
+  });
+  assert.equal(ranged.mode, 'range');
+  assert.equal(ranged.hasSampleCoverage, true);
+  assert.equal(ranged.sampleCount, 3);
+  assert.equal(ranged.links.length, 2);
+  const ytAgg = ranged.links.find((l) => l.service === 'YouTube');
+  const nfAgg = ranged.links.find((l) => l.service === 'Netflix');
+  assert.equal(ytAgg?.totalBps, 2_000_000);
+  assert.equal(nfAgg?.totalBps, 2_000_000);
 });
