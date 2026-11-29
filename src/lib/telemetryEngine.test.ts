@@ -746,7 +746,7 @@ test('TrafficMonitorEngine retains recently ended flows for reading and keeps id
   assert.equal(tick3.dashboard.hosts.some((h) => h.ip === '192.168.1.30'), true);
 });
 
-test('TrafficMonitorEngine attaches Wi-Fi RX/TX rates and Ethernet connection type to HostSummary', () => {
+test('TrafficMonitorEngine attaches Wi-Fi RX/TX rates, Ethernet, and Unknown connection type to HostSummary', () => {
   const engine = new TrafficMonitorEngine();
   const t0 = 1_710_000_000_000;
 
@@ -758,6 +758,7 @@ test('TrafficMonitorEngine attaches Wi-Fi RX/TX rates and Ethernet connection ty
     arp: [
       { ip: '192.168.1.50', mac: 'aa:bb:cc:00:00:50', device: 'br0', hostname: 'macbook-pro' },
       { ip: '192.168.1.51', mac: 'aa:bb:cc:00:00:51', device: 'br0', hostname: 'desktop-nas' },
+      { ip: '192.168.1.52', mac: 'aa:bb:cc:00:00:52', device: 'br0', hostname: 'untraced-iot' },
     ],
     routerClients: [
       {
@@ -791,6 +792,7 @@ test('TrafficMonitorEngine attaches Wi-Fi RX/TX rates and Ethernet connection ty
 
   const wifiHost = snap.dashboard.hosts.find((h) => h.ip === '192.168.1.50');
   const wiredHost = snap.dashboard.hosts.find((h) => h.ip === '192.168.1.51');
+  const unknownHost = snap.dashboard.hosts.find((h) => h.ip === '192.168.1.52');
 
   assert.ok(wifiHost);
   assert.equal(wifiHost.connectionType, 'wifi');
@@ -806,6 +808,13 @@ test('TrafficMonitorEngine attaches Wi-Fi RX/TX rates and Ethernet connection ty
   assert.equal(wiredHost.apName, 'Main AP');
   assert.equal(wiredHost.wifiRxMbps, undefined);
   assert.equal(wiredHost.wifiTxMbps, undefined);
+
+  assert.ok(unknownHost);
+  assert.equal(unknownHost.connectionType, 'unknown');
+  assert.equal(unknownHost.apName, undefined);
+  assert.equal(unknownHost.linkRadioOrPort, undefined);
+  assert.equal(unknownHost.wifiRxMbps, undefined);
+  assert.equal(unknownHost.wifiTxMbps, undefined);
 });
 
 test('TrafficMonitorEngine separates Internet and LAN clientLinks with zero cross-leakage', () => {

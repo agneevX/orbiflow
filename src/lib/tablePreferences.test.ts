@@ -33,7 +33,6 @@ test('DEFAULT_DEVICES_TABLE_PREFS hides technical MAC and connection count colum
   assert.equal(DEFAULT_DEVICES_TABLE_PREFS.showIp, true);
   assert.equal(DEFAULT_DEVICES_TABLE_PREFS.showVendorSource, true);
   assert.equal(DEFAULT_DEVICES_TABLE_PREFS.showConnection, true);
-  assert.equal(DEFAULT_DEVICES_TABLE_PREFS.showTopServices, true);
   assert.equal(DEFAULT_DEVICES_TABLE_PREFS.showDownload, true);
   assert.equal(DEFAULT_DEVICES_TABLE_PREFS.showUpload, true);
   assert.equal(DEFAULT_DEVICES_TABLE_PREFS.showTotal, true);

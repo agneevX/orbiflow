@@ -8,6 +8,7 @@ import {
   Gamepad2,
   Globe,
   HardDrive,
+  HelpCircle,
   Laptop,
   Monitor,
   Network,
@@ -61,7 +62,7 @@ interface TrafficMapViewProps {
   ) => Promise<{ ok: boolean; error?: string; summary?: string }>;
 }
 
-type ConnectionFilter = 'all' | 'active' | 'wifi' | 'ethernet';
+type ConnectionFilter = 'all' | 'active' | 'wifi' | 'ethernet' | 'unknown';
 type ClientSortMode = 'name' | 'ip' | 'traffic';
 
 type InspectorSelection =
@@ -74,7 +75,7 @@ interface MapClientEntry {
   host: HostSummary;
   apKey: string; // 'router' | `sat:${id}`
   link?: SatelliteClientLink;
-  connectionType: 'ethernet' | 'wifi';
+  connectionType: 'ethernet' | 'wifi' | 'unknown';
   wifiBand?: string;
   wifiRxMbps?: number;
   wifiTxMbps?: number;
@@ -384,10 +385,12 @@ export function TrafficMapView({
         }
       }
 
-      const connectionType: 'ethernet' | 'wifi' =
+      const connectionType: 'ethernet' | 'wifi' | 'unknown' =
         link?.connectionType === 'wifi' || host.connectionType === 'wifi'
           ? 'wifi'
-          : 'ethernet';
+          : link?.connectionType === 'ethernet' || host.connectionType === 'ethernet'
+            ? 'ethernet'
+            : 'unknown';
       const wifiRxMbps =
         connectionType === 'wifi' ? (link?.wifiRxMbps ?? host.wifiRxMbps) : undefined;
       const wifiTxMbps =
@@ -477,6 +480,7 @@ export function TrafficMapView({
       if (connFilter === 'active' && !entry.active) continue;
       if (connFilter === 'wifi' && entry.connectionType !== 'wifi') continue;
       if (connFilter === 'ethernet' && entry.connectionType !== 'ethernet') continue;
+      if (connFilter === 'unknown' && entry.connectionType !== 'unknown') continue;
 
       if (vlanFilter === 'PRIMARY' && entry.host.vlanCidr) continue;
       if (vlanFilter !== 'ALL' && vlanFilter !== 'PRIMARY' && entry.host.vlanCidr !== vlanFilter) {
@@ -492,7 +496,6 @@ export function TrafficMapView({
           entry.host.apName || '',
           entry.host.vlanName || '',
           entry.host.vlanCidr || '',
-          ...(entry.host.topServices || []),
           entry.connectionType,
           entry.wifiBand || '',
         ]
@@ -541,6 +544,11 @@ export function TrafficMapView({
 
   const totalActiveCount = useMemo(
     () => stabilizedClients.filter((c) => c.active).length,
+    [stabilizedClients]
+  );
+
+  const totalUnknownCount = useMemo(
+    () => stabilizedClients.filter((c) => c.connectionType === 'unknown').length,
     [stabilizedClients]
   );
 
@@ -779,14 +787,15 @@ export function TrafficMapView({
           role="group"
           aria-label="Filter by connection type"
         >
-          {(
-            [
-              { id: 'all', label: 'All' },
-              { id: 'active', label: `Active (${totalActiveCount})` },
-              { id: 'wifi', label: 'Wi-Fi' },
-              { id: 'ethernet', label: 'Ethernet' },
-            ] as const
-          ).map((item) => (
+          {[
+            { id: 'all' as const, label: 'All' },
+            { id: 'active' as const, label: `Active (${totalActiveCount})` },
+            { id: 'wifi' as const, label: 'Wi-Fi' },
+            { id: 'ethernet' as const, label: 'Ethernet' },
+            ...(totalUnknownCount > 0
+              ? [{ id: 'unknown' as const, label: `Unknown (${totalUnknownCount})` }]
+              : []),
+          ].map((item) => (
             <button
               key={item.id}
               type="button"
@@ -1217,10 +1226,15 @@ export function TrafficMapView({
                                         <Wifi className="h-3 w-3 text-sky-500 shrink-0" aria-hidden="true" />
                                         <span className="truncate">{entry.wifiBand || 'Wi-Fi'}</span>
                                       </span>
-                                    ) : (
+                                    ) : entry.connectionType === 'ethernet' ? (
                                       <span className="inline-flex items-center gap-1 min-w-0 truncate">
                                         <Cable className="h-3 w-3 text-emerald-500 shrink-0" aria-hidden="true" />
                                         <span className="truncate">Ethernet</span>
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                        <HelpCircle className="h-3 w-3 app-text-muted shrink-0" aria-hidden="true" />
+                                        <span className="truncate">Unknown</span>
                                       </span>
                                     )}
                                   </div>
@@ -1557,7 +1571,9 @@ export function TrafficMapView({
                             inspectorData.client.wifiRxMbps,
                             inspectorData.client.wifiTxMbps
                           )}`
-                        : 'Ethernet'}
+                        : inspectorData.client.connectionType === 'ethernet'
+                          ? inspectorData.client.link?.portOrRadio || 'Ethernet'
+                          : 'Unknown'}
                     </span>
                   </div>
                   {inspectorData.client.wifiSignalDbm !== undefined && (
@@ -1571,7 +1587,8 @@ export function TrafficMapView({
                   <div className="flex items-center justify-between gap-2">
                     <span>Access Point</span>
                     <span className="app-text-secondary">
-                      {inspectorData.client.host.apName || 'Main AP'}
+                      {inspectorData.client.host.apName ||
+                        (inspectorData.client.connectionType === 'unknown' ? 'Unknown' : 'Main AP')}
                     </span>
                   </div>
                   {inspectorData.client.host.vlanName && (
@@ -1612,14 +1629,6 @@ export function TrafficMapView({
                       {formatBytes(inspectorData.client.host.totalBytes)}
                     </span>
                   </div>
-                  {inspectorData.client.host.topServices.length > 0 && (
-                    <div className="pt-1">
-                      <div className="app-text-muted mb-1">Top Services</div>
-                      <div className="app-text-secondary leading-snug">
-                        {inspectorData.client.host.topServices.join(', ')}
-                      </div>
-                    </div>
-                  )}
                 </div>
 
                 {connectionsEnabled && (

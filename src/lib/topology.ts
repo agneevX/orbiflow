@@ -881,7 +881,7 @@ export interface TopologyNode {
   txBps: number;
   active: boolean;
   connected: boolean;
-  connectionType?: 'ethernet' | 'wifi';
+  connectionType?: 'ethernet' | 'wifi' | 'unknown';
   linkSpeedMbps?: number;
   linkSpeedLabel?: string;
   wifiRxMbps?: number;
@@ -907,7 +907,7 @@ export interface TopologyEdge {
   rxBps: number;
   txBps: number;
   active: boolean;
-  connectionType?: 'ethernet' | 'wifi';
+  connectionType?: 'ethernet' | 'wifi' | 'unknown';
   linkSpeedMbps: number;
   linkSpeedLabel: string;
   portLabel?: string;
@@ -1239,10 +1239,12 @@ export function buildTopologyGraph(
   let hasRow3 = false;
 
   const resolveClientDisplay = (host: HostSummary, link?: SatelliteClientLink) => {
-    const connType: 'ethernet' | 'wifi' =
+    const connType: 'ethernet' | 'wifi' | 'unknown' =
       link?.connectionType === 'wifi' || host.connectionType === 'wifi'
         ? 'wifi'
-        : 'ethernet';
+        : link?.connectionType === 'ethernet' || host.connectionType === 'ethernet'
+          ? 'ethernet'
+          : 'unknown';
     const wifiRxMbps = connType === 'wifi' ? (link?.wifiRxMbps ?? host.wifiRxMbps) : undefined;
     const wifiTxMbps = connType === 'wifi' ? (link?.wifiTxMbps ?? host.wifiTxMbps) : undefined;
     const wifiSignalDbm = connType === 'wifi' ? (link?.signalDbm ?? host.wifiSignalDbm) : undefined;
@@ -1257,11 +1259,15 @@ export function buildTopologyGraph(
     const speedLabel =
       connType === 'wifi'
         ? formatWifiRatesLabel(wifiRxMbps, wifiTxMbps, link?.linkSpeedMbps)
-        : 'Ethernet';
+        : connType === 'ethernet'
+          ? 'Ethernet'
+          : 'Unknown';
     const portLabel =
       connType === 'wifi'
         ? wifiBand || 'Wi-Fi'
-        : link?.portOrRadio || 'Ethernet';
+        : connType === 'ethernet'
+          ? link?.portOrRadio || 'Ethernet'
+          : 'Unknown';
     return { connType, wifiRxMbps, wifiTxMbps, wifiSignalDbm, wifiBand, speedMbps, speedLabel, portLabel };
   };
 
@@ -1354,7 +1360,9 @@ export function buildTopologyGraph(
             label: child.host.hostname,
             sublabel: info.connType === 'wifi'
               ? (info.wifiBand ? `${info.wifiBand} · ${info.speedLabel}` : info.speedLabel)
-              : 'Ethernet',
+              : info.connType === 'ethernet'
+                ? 'Ethernet'
+                : 'Unknown',
             ip: child.host.ip,
             mac: child.host.mac,
             vendor: child.host.vendor,
@@ -1409,7 +1417,9 @@ export function buildTopologyGraph(
         label: host.hostname,
         sublabel: info.connType === 'wifi'
           ? (info.wifiBand ? `${info.wifiBand} · ${info.speedLabel}` : info.speedLabel)
-          : 'Ethernet',
+          : info.connType === 'ethernet'
+            ? 'Ethernet'
+            : 'Unknown',
         ip: host.ip,
         mac: host.mac,
         vendor: host.vendor,

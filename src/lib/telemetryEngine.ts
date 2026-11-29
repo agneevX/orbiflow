@@ -2628,6 +2628,12 @@ export class TrafficMonitorEngine {
             clientLinkByIp.get(rest.ip);
           const clientLink = clientLinkMeta?.link;
           const isWifi = clientLink?.connectionType === 'wifi';
+          const isEthernet = clientLink?.connectionType === 'ethernet';
+          const connectionType: 'wifi' | 'ethernet' | 'unknown' = isWifi
+            ? 'wifi'
+            : isEthernet
+              ? 'ethernet'
+              : 'unknown';
           const fallbackWifiSpeed =
             isWifi && clientLink.linkSpeedMbps > 0 ? clientLink.linkSpeedMbps : undefined;
           const wifiRxMbps = isWifi
@@ -2639,7 +2645,7 @@ export class TrafficMonitorEngine {
           const wifiBand = isWifi
             ? clientLink.wifiBand || extractWifiBand(clientLink.portOrRadio)
             : undefined;
-          const apName = clientLinkMeta?.apName || 'Main AP';
+          const apName = clientLinkMeta?.apName;
 
           return {
             ...rest,
@@ -2656,8 +2662,12 @@ export class TrafficMonitorEngine {
             aliasMatchBy: identity.aliasMatchBy,
             topApps: sortedApps,
             topServices: stableTopServices,
-            connectionType: (isWifi ? 'wifi' : 'ethernet') as 'wifi' | 'ethernet',
-            linkRadioOrPort: isWifi ? wifiBand : clientLink?.portOrRadio || 'Ethernet',
+            connectionType,
+            linkRadioOrPort: isWifi
+              ? wifiBand
+              : isEthernet
+                ? clientLink?.portOrRadio || 'Ethernet'
+                : undefined,
             wifiBand,
             apName,
             wifiRxMbps,

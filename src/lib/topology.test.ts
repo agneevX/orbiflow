@@ -584,7 +584,7 @@ test('convertProbeToTelemetry detects Ethernet backhaul via switch FDB and exclu
   assert.equal(telemetry.clients[0].portOrRadio, 'LAN 3');
 });
 
-test('buildTopologyGraph designates non-Wi-Fi direct clients as Ethernet without fake link speeds', () => {
+test('buildTopologyGraph labels untraced direct clients as Unknown and traced wired clients as Ethernet', () => {
   const snap = makeSnapshot();
   snap.hosts.push(
     makeHost({
@@ -593,13 +593,29 @@ test('buildTopologyGraph designates non-Wi-Fi direct clients as Ethernet without
       hostname: 'Desktop Mac',
       rxBps: 250_000,
       txBps: 40_000,
+    }),
+    makeHost({
+      ip: '192.168.1.98',
+      mac: 'de:ad:be:ef:00:98',
+      hostname: 'Wired NAS',
+      rxBps: 500_000,
+      txBps: 80_000,
+      connectionType: 'ethernet',
     })
   );
   const graph = buildTopologyGraph(snap);
-  const wiredNode = graph.nodes.find((n) => n.id === 'client:192.168.1.99');
+  const unknownNode = graph.nodes.find((n) => n.id === 'client:192.168.1.99');
+  assert.ok(unknownNode);
+  assert.equal(unknownNode.connectionType, 'unknown');
+  assert.equal(unknownNode.linkSpeedLabel, 'Unknown');
+  assert.equal(unknownNode.sublabel, 'Unknown');
+  assert.equal(unknownNode.linkSpeedMbps, 0);
+
+  const wiredNode = graph.nodes.find((n) => n.id === 'client:192.168.1.98');
   assert.ok(wiredNode);
   assert.equal(wiredNode.connectionType, 'ethernet');
   assert.equal(wiredNode.linkSpeedLabel, 'Ethernet');
+  assert.equal(wiredNode.sublabel, 'Ethernet');
   assert.equal(wiredNode.linkSpeedMbps, 0);
 
   // Internet node reflects WAN details from router

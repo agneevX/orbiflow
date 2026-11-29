@@ -1469,6 +1469,7 @@ def read_router_wired_clients(swconfig_bin, brctl_bin, cpu_ports, wan_switch_por
                 stderr=subprocess.DEVNULL,
                 timeout=2,
             ).decode("utf-8", errors="ignore")
+            br_port_macs = {}
             for raw in out.splitlines()[1:]:
                 parts = raw.split()
                 if len(parts) >= 4 and parts[0].isdigit() and parts[1].count(":") == 5:
@@ -1476,11 +1477,18 @@ def read_router_wired_clients(swconfig_bin, brctl_bin, cpu_ports, wan_switch_por
                         continue
                     pno = int(parts[0])
                     ifname = port_no_to_if.get(pno, "")
-                    if not ifname or ifname in wifi_set or ifname.startswith("ath") or ifname.startswith("wlan"):
+                    if (
+                        not ifname
+                        or ifname in wifi_set
+                        or ifname.startswith(("ath", "wlan", "wl", "ra", "wifi", "wds"))
+                        or os.path.isdir(f"/sys/class/net/{ifname}/wireless")
+                    ):
                         continue
-                    mac = parts[1].lower()
-                    if mac in sat_macs:
-                        continue
+                    br_port_macs.setdefault(pno, set()).add(parts[1].lower())
+            for pno, macs in br_port_macs.items():
+                if any(m in sat_macs for m in macs):
+                    continue
+                for mac in macs:
                     wired_by_mac[mac] = {
                         "mac": mac,
                         "connectionType": "ethernet",

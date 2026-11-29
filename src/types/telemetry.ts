@@ -316,7 +316,7 @@ export interface HostSummary {
   topApps: string[];
   topServices: string[];
   lastSeen: number;
-  connectionType?: 'ethernet' | 'wifi';
+  connectionType?: 'ethernet' | 'wifi' | 'unknown';
   linkRadioOrPort?: string;
   wifiBand?: WifiBand;
   apName?: string;
@@ -449,7 +449,6 @@ export interface DevicesTablePrefs {
   showMac: boolean;
   showVendorSource: boolean;
   showConnection: boolean;
-  showTopServices: boolean;
   showConnections: boolean;
   showDownload: boolean;
   showUpload: boolean;

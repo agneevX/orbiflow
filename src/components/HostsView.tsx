@@ -7,6 +7,7 @@ import {
   Cable,
   Check,
   Columns3,
+  HelpCircle,
   Pencil,
   RotateCcw,
   Search,
@@ -82,7 +83,6 @@ const DEVICE_COLUMN_ITEMS: Array<{
   { key: 'showIp', label: 'IP Address', section: 'columns' },
   { key: 'showMac', label: 'MAC Address', section: 'columns' },
   { key: 'showConnection', label: 'Connection / Wi-Fi Rate', section: 'columns' },
-  { key: 'showTopServices', label: 'Top Services', section: 'columns' },
   { key: 'showConnections', label: 'Connections Count', section: 'columns' },
   { key: 'showDownload', label: 'Download', section: 'columns' },
   { key: 'showUpload', label: 'Upload', section: 'columns' },
@@ -225,14 +225,15 @@ export function HostsView({
       }
 
       if (!q) return true;
-      const services = (h.topServices || []).join(' ');
       const advServices = (h.advertisedServices || []).join(' ');
       const connHint =
         h.connectionType === 'wifi'
           ? `wifi wi-fi ${h.wifiBand || ''} ${h.apName || 'main ap'}`
-          : `ethernet wired ${h.apName || 'main ap'}`;
+          : h.connectionType === 'ethernet'
+            ? `ethernet wired ${h.linkRadioOrPort || ''} ${h.apName || 'main ap'}`
+            : 'unknown untraced';
       const vlanHint = `${h.vlanName || ''} ${h.vlanCidr || ''}`;
-      const haystack = `${h.hostname} ${h.ip} ${h.mac} ${h.vendor} ${services} ${advServices} ${h.serviceProtocol || ''} ${connHint} ${vlanHint} ${h.ptrHostname || ''}`.toLowerCase();
+      const haystack = `${h.hostname} ${h.ip} ${h.mac} ${h.vendor} ${advServices} ${h.serviceProtocol || ''} ${connHint} ${vlanHint} ${h.ptrHostname || ''}`.toLowerCase();
       return haystack.includes(q);
     });
 
@@ -297,7 +298,6 @@ export function HostsView({
       localPrefs.showIp,
       localPrefs.showMac,
       localPrefs.showConnection,
-      localPrefs.showTopServices,
       localPrefs.showConnections,
       localPrefs.showDownload,
       localPrefs.showUpload,
@@ -322,7 +322,7 @@ export function HostsView({
             data-testid="hosts-search-input"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by device name, IP, MAC, vendor, or service..."
+            placeholder="Filter by device name, IP, MAC, vendor, or connection..."
             aria-label="Filter devices"
             className="w-full app-input border rounded-xl pl-9 pr-3 py-1.5 text-xs focus:outline-none focus:border-sky-500"
           />
@@ -523,12 +523,9 @@ export function HostsView({
                   <th className="py-2.5 px-3 whitespace-nowrap">
                     <TechTerm
                       label="Connection"
-                      tip="Wi-Fi clients display live RX/TX PHY link rates, band (2.4 GHz, 5 GHz, or 6 GHz), and connected AP (Main AP or satellite). Non-Wi-Fi clients are designated as Ethernet."
+                      tip="Shows whether a device was traced to a Wi-Fi radio (with live RX/TX PHY link rates, band, and AP) or a wired Ethernet port. Devices that cannot be traced to either are labeled Unknown."
                     />
                   </th>
-                )}
-                {localPrefs.showTopServices && (
-                  <th className="py-2.5 px-3 min-w-[160px] max-w-[260px]">Top Services</th>
                 )}
                 {localPrefs.showConnections && (
                   <th className="py-2.5 px-2 text-right whitespace-nowrap">
@@ -613,8 +610,6 @@ export function HostsView({
                   const isEditing = editingIp === host.ip;
                   const sourceMeta = SOURCE_META[host.nameSource] || SOURCE_META.ip;
                   const hasValidMac = host.mac && host.mac !== '00:00:00:00:00:00';
-                  const serviceList = host.topServices || [];
-                  const serviceText = serviceList.length > 0 ? serviceList.join(', ') : '—';
 
                   return (
                     <tr
@@ -795,7 +790,7 @@ export function HostsView({
                                   .join(' · ')}
                               </div>
                             </div>
-                          ) : (
+                          ) : host.connectionType === 'ethernet' ? (
                             <div>
                               <div className="inline-flex items-center gap-1.5 text-xs leading-4 app-text-secondary">
                                 <Cable
@@ -805,21 +800,25 @@ export function HostsView({
                                 <span>Ethernet</span>
                               </div>
                               <div className="text-[11px] app-text-muted pl-5 leading-4">
-                                {host.apName || 'Main AP'}
+                                {[
+                                  host.linkRadioOrPort && host.linkRadioOrPort !== 'Ethernet'
+                                    ? host.linkRadioOrPort
+                                    : undefined,
+                                  host.apName || 'Main AP',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
                               </div>
                             </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5 text-xs leading-4 app-text-muted">
+                              <HelpCircle
+                                className="h-3.5 w-3.5 app-text-muted shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>Unknown</span>
+                            </div>
                           )}
-                        </td>
-                      )}
-
-                      {localPrefs.showTopServices && (
-                        <td
-                          className="py-1.5 px-3 align-middle app-text-secondary max-w-[240px]"
-                          title={serviceText}
-                        >
-                          <div className="text-xs leading-4 truncate">
-                            {serviceText}
-                          </div>
                         </td>
                       )}
 
