@@ -807,9 +807,11 @@ export class OrbiProbeSimulator {
         state: 'up',
         connectionType: 'DHCP',
         mac: 'a0:04:60:7c:18:01',
+        pingMs: Number((11.4 + 2.6 * Math.abs(Math.sin(this.tickCount * 0.25))).toFixed(1)),
+        pingTarget: '1.1.1.1',
       },
       subnets: [
-        { cidr: '192.168.1.0/24', iface: 'br0' },
+        { cidr: '192.168.1.0/24', iface: 'br0', routerIp: '192.168.1.1', routerMac: 'a0:04:60:7c:18:00' },
         { cidr: '10.0.1.0/24', iface: 'eth1.10', vlanId: 10 },
       ],
       routerClients,

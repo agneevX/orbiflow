@@ -328,6 +328,7 @@ export class TrafficMonitorEngine {
   private readonly hostPresenceTtlMs = 15 * 60_000; // Keep connected hosts stable across brief ARP aging
   private lastIface: InterfaceCounters | null = null;
   private lastTimestamp = 0;
+  private hasReportedConntrackCount = false;
   private peakRxBps = 0;
   private peakTxBps = 0;
   private rules: AlertRule[] = DEFAULT_ALERT_RULES.map((r) => ({ ...r }));
@@ -368,12 +369,14 @@ export class TrafficMonitorEngine {
   private readonly topServicesRefreshMs = 15_000;
   private routerPorts: EthernetPortMetrics[] = [];
   private routerSubnets: ProbeSubnetEntry[] = [];
+  private routerLanIdentityByIp = new Map<string, { mac?: string; iface: string }>();
   private prevRouterPortBytes = new Map<string, { rx: number; tx: number; ts: number }>();
   private prevLanIfaceBytes = new Map<string, { rx: number; tx: number; ts: number }>();
   private lastWanRxBps = 0;
   private lastWanTxBps = 0;
   private latestLanSummary: LanTrafficSummary | undefined = undefined;
   private wanDetails: WanDetails | null = null;
+  private serverWanPing: { pingMs: number; pingTarget: string; updatedAt: number } | null = null;
   private routerSatelliteInfo: SatelliteInfoEntry[] = [];
   private routerClients: SatelliteClientLink[] = [];
   private probeSatellites: SatelliteTelemetry[] = [];
@@ -586,19 +589,40 @@ export class TrafficMonitorEngine {
       });
     }
 
+    const freshServerPing =
+      this.serverWanPing && Date.now() - this.serverWanPing.updatedAt <= 180_000
+        ? this.serverWanPing
+        : null;
+    const probePingMs =
+      this.wanDetails &&
+      typeof this.wanDetails.pingMs === 'number' &&
+      Number.isFinite(this.wanDetails.pingMs) &&
+      this.wanDetails.pingMs >= 0
+        ? this.wanDetails.pingMs
+        : undefined;
+    const effectivePingMs = probePingMs ?? freshServerPing?.pingMs;
+    const effectivePingTarget =
+      probePingMs !== undefined
+        ? this.wanDetails?.pingTarget || '1.1.1.1'
+        : freshServerPing?.pingTarget;
+
     const wan: WanDetails | undefined = this.wanDetails
       ? {
           ...this.wanDetails,
           dns: [...(this.wanDetails.dns || [])],
           linkSpeedMbps: this.wanDetails.linkSpeedMbps || routerWanSpeedMbps,
+          ...(effectivePingMs !== undefined ? { pingMs: effectivePingMs } : {}),
+          ...(effectivePingTarget ? { pingTarget: effectivePingTarget } : {}),
         }
-      : wanPort
+      : wanPort || effectivePingMs !== undefined
         ? {
-            iface: wanPort.id,
+            iface: wanPort?.id || this.probeStatus.iface || 'eth0',
             dns: [],
-            linkSpeedMbps: wanPort.speedMbps,
-            duplex: wanPort.duplex,
-            state: wanPort.linkUp ? 'up' : 'down',
+            linkSpeedMbps: wanPort?.speedMbps || routerWanSpeedMbps,
+            duplex: wanPort?.duplex || 'unknown',
+            state: wanPort ? (wanPort.linkUp ? 'up' : 'down') : this.probeStatus.connected ? 'up' : 'down',
+            ...(effectivePingMs !== undefined ? { pingMs: effectivePingMs } : {}),
+            ...(effectivePingTarget ? { pingTarget: effectivePingTarget } : {}),
           }
         : undefined;
 
@@ -609,6 +633,42 @@ export class TrafficMonitorEngine {
       routerClients: this.routerClients.map((c) => ({ ...c })),
       satellites: Array.from(mergedById.values()),
       satelliteConfigs: this.satelliteConfigs.map((c) => ({ ...c })),
+    };
+  }
+
+  public setServerWanPing(pingMs: number, pingTarget = '1.1.1.1', now = Date.now()): boolean {
+    if (!Number.isFinite(pingMs) || pingMs < 0 || pingMs > 10_000) return false;
+    const rounded = Number(pingMs.toFixed(1));
+    const prev = this.serverWanPing;
+    this.serverWanPing = {
+      pingMs: rounded,
+      pingTarget: pingTarget.trim() || '1.1.1.1',
+      updatedAt: now,
+    };
+    const nextTopology = this.buildTopologyTelemetry();
+    const topoSig = JSON.stringify(nextTopology);
+    const changed = topoSig !== this.lastTopologySig || !prev || prev.pingMs !== rounded;
+    this.latestSnapshot = {
+      ...this.latestSnapshot,
+      topology: nextTopology,
+    };
+    if (changed) {
+      this.lastTopologySig = topoSig;
+      this.revisions.topology += 1;
+    }
+    return changed;
+  }
+
+  private getArpOrRouterIdentity(ip: string, arpByIp: Map<string, ArpEntry>): ArpEntry | undefined {
+    const direct = arpByIp.get(ip);
+    if (direct) return direct;
+    const routerLan = this.routerLanIdentityByIp.get(ip);
+    if (!routerLan) return undefined;
+    return {
+      ip,
+      mac: routerLan.mac || '',
+      device: routerLan.iface,
+      hostname: this.probeStatus.hostname || 'Router',
     };
   }
 
@@ -1443,6 +1503,36 @@ export class TrafficMonitorEngine {
     );
     const maxPlausibleWanBps = Math.max(DEFAULT_MAX_PLAUSIBLE_BPS, configuredMaxMbps * 125_000 * 4);
 
+    const rawIncomingCtCount =
+      typeof snapshot.conntrackCount === 'number' &&
+      Number.isFinite(snapshot.conntrackCount) &&
+      snapshot.conntrackCount >= 0
+        ? Math.round(snapshot.conntrackCount)
+        : typeof snapshot.system?.conntrackCount === 'number' &&
+            Number.isFinite(snapshot.system.conntrackCount) &&
+            snapshot.system.conntrackCount >= 0
+          ? Math.round(snapshot.system.conntrackCount)
+          : undefined;
+    // Guard against legacy shell scripts that hardcoded conntrackCount:0 while sending real flow lines
+    const hasObservedLines =
+      (snapshot.rawConntrackLines?.length ?? 0) > 0 || snapshot.flows.length > 0;
+    const incomingCtCount =
+      rawIncomingCtCount === 0 && hasObservedLines ? undefined : rawIncomingCtCount;
+    if (incomingCtCount !== undefined) {
+      this.hasReportedConntrackCount = true;
+    }
+
+    const incomingCtMax =
+      typeof snapshot.conntrackMax === 'number' &&
+      Number.isFinite(snapshot.conntrackMax) &&
+      snapshot.conntrackMax > 0
+        ? Math.round(snapshot.conntrackMax)
+        : typeof snapshot.system?.conntrackMax === 'number' &&
+            Number.isFinite(snapshot.system.conntrackMax) &&
+            snapshot.system.conntrackMax > 0
+          ? Math.round(snapshot.system.conntrackMax)
+          : undefined;
+
     this.probeStatus = {
       ...this.probeStatus,
       connected: true,
@@ -1456,9 +1546,12 @@ export class TrafficMonitorEngine {
       load1m: snapshot.system?.load1m ?? this.probeStatus.load1m,
       memUsedPct: snapshot.system?.memUsedPct ?? this.probeStatus.memUsedPct,
       conntrackCount:
-        snapshot.system?.conntrackCount ??
-        (snapshot.rawConntrackLines?.length || snapshot.flows.length || this.probeStatus.conntrackCount),
-      conntrackMax: snapshot.system?.conntrackMax ?? this.probeStatus.conntrackMax,
+        incomingCtCount !== undefined
+          ? incomingCtCount
+          : this.hasReportedConntrackCount
+            ? this.probeStatus.conntrackCount
+            : (snapshot.rawConntrackLines?.length || snapshot.flows.length || this.probeStatus.conntrackCount),
+      conntrackMax: incomingCtMax ?? this.probeStatus.conntrackMax,
       lastHeartbeat: now,
     };
 
@@ -1557,12 +1650,38 @@ export class TrafficMonitorEngine {
       this.routerSubnets = snapshot.subnets
         .filter((s) => s && typeof s.cidr === 'string' && parseIpv4Cidr(s.cidr))
         .map((s) => ({ ...s }));
+      for (const s of this.routerSubnets) {
+        if (s.routerIp && isPrivateIp(s.routerIp)) {
+          const normRouterMac = s.routerMac ? normalizeMac(s.routerMac) : '';
+          this.routerLanIdentityByIp.set(s.routerIp, {
+            mac: normRouterMac && normRouterMac !== '00:00:00:00:00:00' ? normRouterMac : undefined,
+            iface: s.iface,
+          });
+        }
+      }
     }
     if (snapshot.wan && typeof snapshot.wan === 'object') {
+      const incomingPingMs =
+        typeof snapshot.wan.pingMs === 'number' &&
+        Number.isFinite(snapshot.wan.pingMs) &&
+        snapshot.wan.pingMs >= 0
+          ? Number(snapshot.wan.pingMs.toFixed(1))
+          : undefined;
       this.wanDetails = {
         ...snapshot.wan,
         iface: snapshot.wan.iface || snapshot.iface?.iface || this.probeStatus.iface,
         dns: Array.isArray(snapshot.wan.dns) ? snapshot.wan.dns.filter(Boolean) : [],
+        ...(incomingPingMs !== undefined
+          ? {
+              pingMs: incomingPingMs,
+              pingTarget: snapshot.wan.pingTarget || this.wanDetails?.pingTarget || '1.1.1.1',
+            }
+          : this.wanDetails?.pingMs !== undefined
+            ? {
+                pingMs: this.wanDetails.pingMs,
+                pingTarget: this.wanDetails.pingTarget,
+              }
+            : {}),
       };
     }
     if (Array.isArray(snapshot.satelliteInfo)) {
@@ -1680,7 +1799,7 @@ export class TrafficMonitorEngine {
         const closingHadTangibleBurst = hasTangibleTraffic(closingRxBps, closingTxBps);
 
         if (closingHadTangibleBurst && isInternetFlow) {
-          const arpClose = arpByIp.get(raw.src) || arpByIp.get(raw.dst);
+          const srcArpClose = this.getArpOrRouterIdentity(raw.src, arpByIp);
           const dstRdnsClose = !dstIsPrivate && rdnsLookup ? rdnsLookup(raw.dst) : null;
           const remoteClose = !dstIsPrivate
             ? describeRemoteIp(raw.dst, dstRdnsClose, proto, raw.dport)
@@ -1692,8 +1811,8 @@ export class TrafficMonitorEngine {
             state,
             ttl: raw.ttl ?? 0,
             srcIp: raw.src,
-            srcHost: usablePrev?.flow.srcHost || arpClose?.hostname || raw.src,
-            srcMac: arpClose?.mac ? normalizeMac(arpClose.mac) : undefined,
+            srcHost: usablePrev?.flow.srcHost || srcArpClose?.hostname || raw.src,
+            srcMac: srcArpClose?.mac ? normalizeMac(srcArpClose.mac) : undefined,
             sport: raw.sport,
             dstIp: raw.dst,
             dstHost: usablePrev?.flow.dstHost || remoteClose.label,
@@ -1745,7 +1864,7 @@ export class TrafficMonitorEngine {
       // Only spend external rDNS lookups on tangible active flows or newly observed flows
       const shouldResolveExternal = isTangible || !prev;
 
-      const arp = arpByIp.get(raw.src) || arpByIp.get(raw.dst);
+      const srcArp = this.getArpOrRouterIdentity(raw.src, arpByIp);
 
       const srcPtr = srcIsPrivate
         ? (lanRdnsLookup ? lanRdnsLookup(raw.src) : null)
@@ -1754,23 +1873,23 @@ export class TrafficMonitorEngine {
         ? (lanRdnsLookup ? lanRdnsLookup(raw.dst) : null)
         : (shouldResolveExternal && rdnsLookup ? rdnsLookup(raw.dst) : null);
 
-      const meaningfulArpHost =
-        arp && isMeaningfulHostname(arp.hostname, raw.src) ? arp.hostname : undefined;
+      const meaningfulSrcArpHost =
+        srcArp && isMeaningfulHostname(srcArp.hostname, raw.src) ? srcArp.hostname : undefined;
 
       const srcHost = srcIsPrivate
         ? resolveHostIdentity({
             ip: raw.src,
-            mac: arp?.mac,
-            dhcpHostname: meaningfulArpHost,
+            mac: srcArp?.mac,
+            dhcpHostname: meaningfulSrcArpHost,
             ptrHostname: srcPtr,
-            providedVendor: arp?.vendor,
+            providedVendor: srcArp?.vendor,
             aliases: this.deviceAliases,
             stripDomain: this.serverConfig.stripLanDomain,
             inferDeviceNames: this.serverConfig.inferDeviceNames,
           }).hostname
         : describeRemoteIp(raw.src, srcPtr, proto, raw.sport).label;
 
-      const dstArp = arpByIp.get(raw.dst);
+      const dstArp = this.getArpOrRouterIdentity(raw.dst, arpByIp);
       const meaningfulDstArp =
         dstArp && isMeaningfulHostname(dstArp.hostname, raw.dst) ? dstArp.hostname : undefined;
       const remoteInfo = dstIsPrivate
@@ -1801,7 +1920,7 @@ export class TrafficMonitorEngine {
         ttl: raw.ttl ?? 120,
         srcIp: raw.src,
         srcHost,
-        srcMac: arp?.mac ? normalizeMac(arp.mac) : undefined,
+        srcMac: srcArp?.mac ? normalizeMac(srcArp.mac) : undefined,
         sport: raw.sport,
         dstIp: raw.dst,
         dstHost: remoteInfo.label,
@@ -2100,13 +2219,26 @@ export class TrafficMonitorEngine {
       const lanIp = srcIsLan ? f.srcIp : dstIsLan ? f.dstIp : null;
 
       const ensureHostRecord = (ip: string, mac?: string) => {
+        const routerLan = this.routerLanIdentityByIp.get(ip);
+        const normMac = normalizeMac(mac || routerLan?.mac);
         const existingKnown = this.knownHostsCache.get(ip);
         if (existingKnown) {
           existingKnown.lastSeen = now;
+          if (
+            normMac &&
+            normMac !== '00:00:00:00:00:00' &&
+            (!existingKnown.mac || existingKnown.mac === '00:00:00:00:00:00' || Boolean(routerLan?.mac))
+          ) {
+            existingKnown.mac = normMac;
+          }
+          if (routerLan && !existingKnown.dhcpHostname && this.probeStatus.hostname) {
+            existingKnown.dhcpHostname = this.probeStatus.hostname;
+          }
         } else {
           this.knownHostsCache.set(ip, {
             ip,
-            mac: normalizeMac(mac),
+            mac: normMac,
+            dhcpHostname: routerLan ? this.probeStatus.hostname || undefined : undefined,
             lastSeen: now,
           });
         }
@@ -2114,11 +2246,12 @@ export class TrafficMonitorEngine {
         if (!host) {
           host = {
             ip,
-            mac: normalizeMac(mac),
+            mac: normMac,
             hostname: ip,
             vendor: 'LAN Device',
             nameSource: 'ip',
             isRandomizedMac: false,
+            dhcpHostname: routerLan ? this.probeStatus.hostname || undefined : undefined,
             activeFlows: 0,
             rxBytes: 0,
             txBytes: 0,
@@ -2133,12 +2266,25 @@ export class TrafficMonitorEngine {
             observedFlows: [],
           };
           hostMap.set(ip, host);
+        } else {
+          if (
+            normMac &&
+            normMac !== '00:00:00:00:00:00' &&
+            (!host.mac || host.mac === '00:00:00:00:00:00' || Boolean(routerLan?.mac))
+          ) {
+            host.mac = normMac;
+          }
+          if (routerLan && !host.dhcpHostname && this.probeStatus.hostname) {
+            host.dhcpHostname = this.probeStatus.hostname;
+          }
         }
         return host;
       };
 
       if (lanIp) {
-        const host = ensureHostRecord(lanIp, lanIp === f.srcIp ? f.srcMac : undefined);
+        const lanMac =
+          lanIp === f.srcIp ? f.srcMac : this.getArpOrRouterIdentity(lanIp, arpByIp)?.mac;
+        const host = ensureHostRecord(lanIp, lanMac);
         host.activeFlows += 1;
         host.rxBytes += f.rxBytes;
         host.txBytes += f.txBytes;
@@ -2163,7 +2309,7 @@ export class TrafficMonitorEngine {
 
       // For inter-VLAN / LAN-to-LAN flows (e.g. 10.0.0.x -> 10.0.1.x Docker container), also track the destination LAN/VLAN host
       if (srcIsLan && dstIsLan && f.dstIp !== f.srcIp) {
-        const dstArpEntry = arpByIp.get(f.dstIp);
+        const dstArpEntry = this.getArpOrRouterIdentity(f.dstIp, arpByIp);
         const dstHost = ensureHostRecord(f.dstIp, dstArpEntry?.mac);
         dstHost.activeFlows += 1;
         dstHost.rxBytes += f.txBytes;

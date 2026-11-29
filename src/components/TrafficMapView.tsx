@@ -576,6 +576,28 @@ export function TrafficMapView({
   const wanDetails: WanDetails | undefined = topology.wan;
   const wanSpeed = wanDetails?.linkSpeedMbps || topology.routerWanSpeedMbps || 1000;
   const wanActive = hasTangibleTraffic(snapshot.kpis.rxBps, snapshot.kpis.txBps);
+  const wanPingMs =
+    typeof wanDetails?.pingMs === 'number' && Number.isFinite(wanDetails.pingMs) && wanDetails.pingMs >= 0
+      ? wanDetails.pingMs
+      : undefined;
+  const formattedWanPing =
+    wanPingMs !== undefined
+      ? wanPingMs < 100
+        ? `${wanPingMs.toFixed(1)} ms`
+        : `${Math.round(wanPingMs)} ms`
+      : '— ms';
+  const wanPingToneClass =
+    wanPingMs === undefined
+      ? 'app-text-muted'
+      : wanPingMs < 40
+        ? 'text-emerald-500'
+        : wanPingMs < 100
+          ? 'text-amber-500'
+          : 'text-rose-500';
+  const routerLanPorts = useMemo(
+    () => topology.routerPorts.filter((p) => p.role !== 'wan'),
+    [topology.routerPorts]
+  );
   const ispLabel = snapshot.serverConfig.ispName?.trim() || 'Internet';
   const routerLabel = snapshot.probe.hostname || 'Orbi Router';
 
@@ -864,18 +886,21 @@ export function TrafficMapView({
                   </div>
                   <div className="text-[11px] font-mono app-text-muted tabular-nums truncate">
                     {wanDetails?.ip
-                      ? `${wanDetails.ip} · ${formatLinkSpeed(wanSpeed, 'ethernet', snapshot.probe.connected)}`
+                      ? wanDetails.ip
                       : `Plan ${snapshot.serverConfig.ispMaxDownMbps} / ${snapshot.serverConfig.ispMaxUpMbps} Mbps`}
                   </div>
                 </div>
               </div>
 
-              <div className="text-right font-mono text-xs tabular-nums shrink-0">
-                <div style={{ color: theme.rxColor }} className="font-semibold">
-                  ↓ {formatBandwidth(snapshot.kpis.rxBps, unit)}
+              <div
+                className="text-right font-mono text-xs tabular-nums shrink-0"
+                data-testid="map-wan-ping"
+              >
+                <div className={`font-semibold ${wanPingToneClass}`}>
+                  {formattedWanPing}
                 </div>
-                <div style={{ color: theme.txColor }} className="font-semibold">
-                  ↑ {formatBandwidth(snapshot.kpis.txBps, unit)}
+                <div className="text-[10px] app-text-muted">
+                  {wanDetails?.pingTarget ? `Ping · ${wanDetails.pingTarget}` : 'WAN Ping'}
                 </div>
               </div>
             </div>
@@ -956,8 +981,8 @@ export function TrafficMapView({
               </div>
             </div>
 
-            {/* 4 Physical Ethernet Ports on Orbi Router: 1 WAN + 3 LAN */}
-            <PortStrip ports={topology.routerPorts} expectedCount={4} isRouter />
+            {/* 3 Physical LAN Ports on Orbi Router (WAN link speed is displayed once on the trunk above) */}
+            <PortStrip ports={routerLanPorts} expectedCount={3} />
           </div>
         </div>
 
@@ -1312,6 +1337,15 @@ export function TrafficMapView({
                 </h4>
                 {inspectorData.wan ? (
                   <div className="p-3 rounded-xl border app-border app-input space-y-1.5 text-xs">
+                    {wanPingMs !== undefined && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="app-text-muted">WAN Ping</span>
+                        <span className={`font-mono font-semibold tabular-nums ${wanPingToneClass}`}>
+                          {formattedWanPing}
+                          {inspectorData.wan.pingTarget ? ` (${inspectorData.wan.pingTarget})` : ''}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-2">
                       <span className="app-text-muted">Public IP</span>
                       <span className="font-mono app-text-secondary tabular-nums">

@@ -1664,6 +1664,189 @@ test('TrafficMonitorEngine attributes closing-flow bursts on the closing tick an
   assert.equal(latestSnap.flowHistory?.length, 120);
 });
 
+test('TrafficMonitorEngine preserves kernel nf_conntrack count across ticks omitting system metrics and supports top-level conntrackCount', () => {
+  const engine = new TrafficMonitorEngine();
+  const t0 = 1_700_007_000_000;
+
+  // Tick 1: Probe sends real kernel nf_conntrack_count (1420) inside system + 2 filtered conntrack lines
+  const t1 = engine.ingest({
+    probeId: 'orbi-rbk50',
+    timestamp: t0,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 1_000_000, txBytes: 100_000 },
+    arp: [],
+    flows: [],
+    rawConntrackLines: [
+      'ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.1.42 dst=23.246.18.145 sport=52314 dport=443 packets=142 bytes=18420 src=23.246.18.145 dst=73.45.12.88 sport=443 dport=52314 packets=210 bytes=198430 [ASSURED] mark=0 zone=0 use=2',
+      'ipv4     2 udp      17 179 src=192.168.1.15 dst=1.1.1.1 sport=41920 dport=53 packets=2 bytes=136 src=1.1.1.1 dst=73.45.12.88 sport=53 dport=41920 packets=2 bytes=256 [ASSURED] mark=0 zone=0 use=2',
+    ],
+    system: {
+      hostname: 'orbi-rbr50',
+      kernel: '3.14.77',
+      arch: 'armv7l',
+      uptimeSec: 12000,
+      load1m: 0.42,
+      memUsedPct: 45,
+      conntrackCount: 1420,
+      conntrackMax: 32768,
+    },
+  });
+  assert.equal(t1.dashboard.probe.conntrackCount, 1420);
+
+  // Tick 2: Older probe omits `system` between 30s intervals -> MUST keep 1420 instead of clobbering to rawConntrackLines.length (2)
+  const t2 = engine.ingest({
+    probeId: 'orbi-rbk50',
+    timestamp: t0 + 3_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 2_000_000, txBytes: 200_000 },
+    arp: [],
+    flows: [],
+    rawConntrackLines: [
+      'ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.1.42 dst=23.246.18.145 sport=52314 dport=443 packets=150 bytes=28420 src=23.246.18.145 dst=73.45.12.88 sport=443 dport=52314 packets=220 bytes=298430 [ASSURED] mark=0 zone=0 use=2',
+      'ipv4     2 udp      17 179 src=192.168.1.15 dst=1.1.1.1 sport=41920 dport=53 packets=3 bytes=236 src=1.1.1.1 dst=73.45.12.88 sport=53 dport=41920 packets=3 bytes=356 [ASSURED] mark=0 zone=0 use=2',
+    ],
+  });
+  assert.equal(t2.dashboard.probe.conntrackCount, 1420);
+
+  // Tick 3: Updated probe sends live top-level conntrackCount (1485) on every 3s tick without full `system`
+  const t3 = engine.ingest({
+    probeId: 'orbi-rbk50',
+    timestamp: t0 + 6_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 3_000_000, txBytes: 300_000 },
+    arp: [],
+    flows: [],
+    conntrackCount: 1485,
+    rawConntrackLines: [
+      'ipv4     2 tcp      6 431999 ESTABLISHED src=192.168.1.42 dst=23.246.18.145 sport=52314 dport=443 packets=160 bytes=38420 src=23.246.18.145 dst=73.45.12.88 sport=443 dport=52314 packets=230 bytes=398430 [ASSURED] mark=0 zone=0 use=2',
+    ],
+  });
+  assert.equal(t3.dashboard.probe.conntrackCount, 1485);
+});
+
+test('TrafficMonitorEngine never assigns destination ARP MAC (e.g. Raspberry Pi) to router IP 10.0.0.1 on LAN flows', () => {
+  const engine = new TrafficMonitorEngine();
+  const t0 = 1_700_008_000_000;
+  const rpiMac = 'dc:a6:32:aa:bb:cc';
+  const routerMac = 'a0:04:60:11:22:33';
+
+  // Tick 1: Router (10.0.0.1, NOT in /proc/net/arp) connects to Raspberry Pi (10.0.0.50, IN /proc/net/arp)
+  const r1 = engine.ingest({
+    probeId: 'orbi-rbr50',
+    timestamp: t0,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 1_000_000, txBytes: 100_000 },
+    arp: [
+      { ip: '10.0.0.50', mac: rpiMac, device: 'br0', hostname: 'raspberrypi' },
+    ],
+    flows: [
+      {
+        proto: 'TCP',
+        state: 'ESTABLISHED',
+        src: '10.0.0.1',
+        dst: '10.0.0.50',
+        sport: 49152,
+        dport: 3000,
+        txBytes: 120_000,
+        rxBytes: 240_000,
+        assured: true,
+        ttl: 300,
+      },
+    ],
+  });
+
+  const routerFlow1 = r1.dashboard.flows.find((f) => f.srcIp === '10.0.0.1' && f.dstIp === '10.0.0.50');
+  assert.ok(routerFlow1, 'expected router->pi flow');
+  assert.notEqual(routerFlow1.srcMac, rpiMac, '10.0.0.1 flow must never inherit Raspberry Pi MAC');
+
+  const routerHost1 = r1.dashboard.hosts.find((h) => h.ip === '10.0.0.1');
+  const piHost1 = r1.dashboard.hosts.find((h) => h.ip === '10.0.0.50');
+  assert.ok(piHost1 && piHost1.mac === rpiMac, 'Raspberry Pi host should keep its own MAC');
+  assert.ok(routerHost1, 'router host record exists');
+  assert.notEqual(routerHost1.mac, rpiMac, '10.0.0.1 host must never inherit Raspberry Pi MAC');
+
+  // Tick 2: Updated probe reports router LAN IP & MAC via subnets -> 10.0.0.1 resolves to its own router MAC
+  const r2 = engine.ingest({
+    probeId: 'orbi-rbr50',
+    timestamp: t0 + 3_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 2_000_000, txBytes: 200_000 },
+    arp: [
+      { ip: '10.0.0.50', mac: rpiMac, device: 'br0', hostname: 'raspberrypi' },
+    ],
+    subnets: [
+      { cidr: '10.0.0.0/24', iface: 'br0', routerIp: '10.0.0.1', routerMac },
+    ],
+    flows: [
+      {
+        proto: 'TCP',
+        state: 'ESTABLISHED',
+        src: '10.0.0.1',
+        dst: '10.0.0.50',
+        sport: 49152,
+        dport: 3000,
+        txBytes: 180_000,
+        rxBytes: 360_000,
+        assured: true,
+        ttl: 300,
+      },
+    ],
+  });
+
+  const routerHost2 = r2.dashboard.hosts.find((h) => h.ip === '10.0.0.1');
+  assert.equal(routerHost2?.mac, routerMac, '10.0.0.1 should adopt its own br0 router MAC when reported');
+});
+
+test('TrafficMonitorEngine surfaces WAN pingMs from server fallback and prefers probe-reported pingMs', () => {
+  const engine = new TrafficMonitorEngine();
+  const now = Date.now();
+
+  engine.ingest({
+    probeId: 'orbi-rbr50',
+    timestamp: now,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 1_000_000, txBytes: 100_000 },
+    arp: [],
+    flows: [],
+    wan: {
+      ip: '73.162.48.214',
+      gateway: '73.162.48.1',
+      dns: ['1.1.1.1'],
+      iface: 'eth0',
+      linkSpeedMbps: 1000,
+      duplex: 'full',
+      state: 'up',
+    },
+  });
+
+  // Server fallback populates wan.pingMs when probe doesn't report it yet
+  engine.setServerWanPing(14.6, '1.1.1.1', now);
+  assert.equal(engine.getSnapshot().topology?.wan?.pingMs, 14.6);
+  assert.equal(engine.getSnapshot().topology?.wan?.pingTarget, '1.1.1.1');
+
+  // Probe-reported wan.pingMs takes precedence over server fallback
+  const r2 = engine.ingest({
+    probeId: 'orbi-rbr50',
+    timestamp: now + 3_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 2_000_000, txBytes: 200_000 },
+    arp: [],
+    flows: [],
+    wan: {
+      ip: '73.162.48.214',
+      gateway: '73.162.48.1',
+      dns: ['1.1.1.1'],
+      iface: 'eth0',
+      linkSpeedMbps: 1000,
+      duplex: 'full',
+      state: 'up',
+      pingMs: 9.2,
+      pingTarget: '1.1.1.1',
+    },
+  });
+  assert.equal(r2.dashboard.topology?.wan?.pingMs, 9.2);
+});
+
 
 
 

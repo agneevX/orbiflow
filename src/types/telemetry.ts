@@ -153,6 +153,8 @@ export interface WanDetails {
   state?: string;
   connectionType?: string;
   mac?: string;
+  pingMs?: number;
+  pingTarget?: string;
 }
 
 export interface SatelliteInfoEntry {
@@ -204,6 +206,8 @@ export interface ProbeSubnetEntry {
   iface: string;
   vlanId?: number;
   source?: 'interface' | 'vlan' | 'route';
+  routerIp?: string;
+  routerMac?: string;
 }
 
 export interface VlanConfig {
@@ -233,6 +237,8 @@ export interface ProbeSnapshot {
   flows: RawConntrackFlow[];
   arp: ArpEntry[];
   system?: SystemMetrics;
+  conntrackCount?: number;
+  conntrackMax?: number;
   rawConntrackLines?: string[];
   ports?: EthernetPortMetrics[];
   wan?: WanDetails;

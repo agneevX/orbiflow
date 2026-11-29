@@ -1,7 +1,10 @@
 import express from 'express';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'http';
+import net from 'node:net';
 import path from 'path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { TrafficMonitorEngine, exportFlowsToCsv } from './src/lib/telemetryEngine';
@@ -346,6 +349,74 @@ async function startServer() {
     satellitePoller.setConfigs(initialSatellites);
     engine.setSatelliteConfigs(satellitePoller.getConfigs().map(toPublicSatelliteConfig));
   }
+
+  const measureIcmpPingMs = (target: string): Promise<number | null> =>
+    new Promise((resolve) => {
+      execFile(
+        'ping',
+        ['-c', '1', '-W', '2', target],
+        { timeout: 3000, maxBuffer: 4096 },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve(null);
+            return;
+          }
+          const match = stdout.match(/time[=<]\s*([\d.]+)\s*ms/i);
+          if (!match) {
+            resolve(null);
+            return;
+          }
+          const val = parseFloat(match[1]);
+          resolve(Number.isFinite(val) && val >= 0 ? Number(val.toFixed(1)) : null);
+        }
+      );
+    });
+
+  const measureTcpPingMs = (target: string, port = 443): Promise<number | null> =>
+    new Promise((resolve) => {
+      const started = performance.now();
+      let settled = false;
+      const done = (val: number | null) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        resolve(val);
+      };
+      const socket = net.createConnection({ host: target, port });
+      socket.setTimeout(2500);
+      socket.once('connect', () => {
+        const elapsed = performance.now() - started;
+        done(Number.isFinite(elapsed) && elapsed >= 0 ? Number(elapsed.toFixed(1)) : null);
+      });
+      socket.once('timeout', () => done(null));
+      socket.once('error', () => done(null));
+    });
+
+  let wanPingInFlight = false;
+  const pollServerWanPing = async () => {
+    if (wanPingInFlight) return;
+    wanPingInFlight = true;
+    try {
+      for (const target of ['1.1.1.1', '8.8.8.8']) {
+        const icmp = await measureIcmpPingMs(target);
+        const rtt = icmp ?? (await measureTcpPingMs(target, 443));
+        if (rtt !== null) {
+          const changed = engine.setServerWanPing(rtt, target);
+          if (changed) {
+            broadcastDashboardDelta(false);
+          }
+          break;
+        }
+      }
+    } finally {
+      wanPingInFlight = false;
+    }
+  };
+  void pollServerWanPing();
+  const wanPingTimer = setInterval(() => {
+    void pollServerWanPing();
+  }, 15_000);
+  wanPingTimer.unref?.();
 
   const persistUserConfig = () => {
     const snap = engine.getSnapshot();
@@ -1141,6 +1212,7 @@ async function startServer() {
   process.on('SIGTERM', () => {
     if (simTimer) clearInterval(simTimer);
     if (telemetryBroadcastTimer) clearTimeout(telemetryBroadcastTimer);
+    clearInterval(wanPingTimer);
     satellitePoller.stopAll();
     serviceDiscovery.stop();
     persistUserConfig();

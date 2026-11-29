@@ -615,7 +615,10 @@ def read_router_subnets(wan_iface, ip_bin):
                     tail = iface.rsplit(".", 1)[-1]
                     if tail.isdigit():
                         vlan_id = int(tail)
-                entry = {"cidr": cidr, "iface": iface}
+                entry = {"cidr": cidr, "iface": iface, "routerIp": ip_part}
+                iface_mac = read_text(f"/sys/class/net/{iface}/address").strip().lower()
+                if iface_mac and iface_mac.count(":") == 5 and iface_mac != "00:00:00:00:00:00":
+                    entry["routerMac"] = iface_mac
                 if vlan_id is not None:
                     entry["vlanId"] = vlan_id
                 subnets_by_cidr[cidr] = entry
@@ -815,7 +818,38 @@ def _decode_proc_route_hex_ip(hex_str):
         return ""
 
 
-def read_wan_details(wan_iface, ip_bin, ifconfig_bin, nvram_bin):
+def read_wan_ping(ping_bin, targets=("1.1.1.1", "8.8.8.8")):
+    if not ping_bin:
+        return None, None
+    for target in targets:
+        try:
+            out = subprocess.check_output(
+                [ping_bin, "-c", "1", "-W", "2", target],
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            ).decode("utf-8", errors="ignore")
+            for raw in out.splitlines():
+                low = raw.lower()
+                marker = "time=" if "time=" in low else ("time<" if "time<" in low else None)
+                if not marker:
+                    continue
+                after = low.split(marker, 1)[1].strip()
+                num = ""
+                for ch in after:
+                    if ch.isdigit() or ch == ".":
+                        num += ch
+                    else:
+                        break
+                if num:
+                    val = float(num)
+                    if 0.0 <= val <= 10000.0:
+                        return round(val, 1), target
+        except Exception:
+            continue
+    return None, None
+
+
+def read_wan_details(wan_iface, ip_bin, ifconfig_bin, nvram_bin, ping_bin=None):
     wan_ip = ""
     wan_gw = ""
     dns_servers = []
@@ -930,6 +964,11 @@ def read_wan_details(wan_iface, ip_bin, ifconfig_bin, nvram_bin):
         res["mtu"] = mtu
     if mac and mac.count(":") == 5:
         res["mac"] = mac
+    ping_ms, ping_target = read_wan_ping(ping_bin)
+    if ping_ms is not None:
+        res["pingMs"] = ping_ms
+        if ping_target:
+            res["pingTarget"] = ping_target
     return res
 
 
@@ -1952,10 +1991,12 @@ def read_conntrack_lines(ct_path, prev_bytes=None, limit=500):
     next_bytes = {}
     wan_entries = []
     lan_entries = []
-    total_valid = 0
+    total_raw_lines = 0
     try:
         with open(ct_path, "r") as f:
             for line in f:
+                if line.strip():
+                    total_raw_lines += 1
                 if "bytes=" not in line:
                     continue
                 if (
@@ -1989,8 +2030,6 @@ def read_conntrack_lines(ct_path, prev_bytes=None, limit=500):
                 if is_closing:
                     if delta <= 0 and not (prev_total is None and total_bytes >= 4096):
                         continue
-                else:
-                    total_valid += 1
                 rank = (1 if delta > 0 else 0, delta, is_new, total_bytes)
                 if is_lan:
                     lan_entries.append((rank, stripped))
@@ -2005,7 +2044,38 @@ def read_conntrack_lines(ct_path, prev_bytes=None, limit=500):
         lan_entries.sort(key=lambda item: item[0], reverse=True)
         lan_entries = lan_entries[:lan_cap]
     lines = [item[1] for item in lan_entries] + [item[1] for item in wan_entries]
-    return lines, next_bytes, total_valid
+    return lines, next_bytes, total_raw_lines
+
+
+def read_conntrack_count(fallback_total=0):
+    """Reads the live kernel nf_conntrack table occupancy (same source as Netdata)."""
+    for path in (
+        "/proc/sys/net/netfilter/nf_conntrack_count",
+        "/proc/sys/net/ipv4/netfilter/ip_conntrack_count",
+    ):
+        try:
+            with open(path, "r") as f:
+                val = int(f.read().strip())
+                if val >= 0:
+                    return val
+        except (OSError, ValueError):
+            pass
+    return fallback_total
+
+
+def read_conntrack_max():
+    for path in (
+        "/proc/sys/net/netfilter/nf_conntrack_max",
+        "/proc/sys/net/ipv4/netfilter/ip_conntrack_max",
+    ):
+        try:
+            with open(path, "r") as f:
+                val = int(f.read().strip())
+                if val > 0:
+                    return val
+        except (OSError, ValueError):
+            pass
+    return 32768
 
 
 def read_static_host_info():
@@ -2014,11 +2084,11 @@ def read_static_host_info():
         "hostname": socket.gethostname(),
         "kernel": u.release,
         "arch": u.machine,
-        "conntrackMax": read_int("/proc/sys/net/netfilter/nf_conntrack_max") or 32768,
+        "conntrackMax": read_conntrack_max(),
     }
 
 
-def read_system_metrics(flow_count, static_info):
+def read_system_metrics(ct_count, static_info):
     uptime_raw = read_text("/proc/uptime").split()
     uptime_sec = int(float(uptime_raw[0])) if uptime_raw else 0
     load_raw = read_text("/proc/loadavg").split()
@@ -2045,8 +2115,8 @@ def read_system_metrics(flow_count, static_info):
         "uptimeSec": uptime_sec,
         "load1m": load_1m,
         "memUsedPct": mem_pct,
-        "conntrackCount": flow_count,
-        "conntrackMax": static_info["conntrackMax"],
+        "conntrackCount": ct_count,
+        "conntrackMax": read_conntrack_max() or static_info["conntrackMax"],
     }
 
 
@@ -2201,6 +2271,7 @@ def main():
     ip_bin = find_binary("ip")
     ifconfig_bin = find_binary("ifconfig")
     nvram_bin = find_binary("nvram")
+    ping_bin = find_binary("ping")
     satinfo_bin = "/usr/sbin/satelliteinfo" if (os.path.isfile("/usr/sbin/satelliteinfo") and os.access("/usr/sbin/satelliteinfo", os.X_OK)) else find_binary("satelliteinfo")
     wifi_tool = ("wlanconfig", wlanconfig_bin) if wlanconfig_bin else (("iw", iw_bin) if iw_bin else None)
     wifi_ifaces = discover_wifi_ifaces()
@@ -2243,7 +2314,7 @@ def main():
                     last_wifi_iface_scan = mono_now
 
                 if last_ports_refresh == 0.0 or mono_now - last_ports_refresh >= cfg["ports_interval"]:
-                    wan_details_local = read_wan_details(cfg["iface"], ip_bin, ifconfig_bin, nvram_bin)
+                    wan_details_local = read_wan_details(cfg["iface"], ip_bin, ifconfig_bin, nvram_bin, ping_bin)
                     satellite_info_local = read_satelliteinfo_wifi(satinfo_bin)
                     router_subnets_local = read_router_subnets(cfg["iface"], ip_bin)
                     ports_local, cpu_ports, wan_switch_ports, sw_lan_ports = read_router_ports(
@@ -2349,7 +2420,8 @@ def main():
                 # Sample byte counters & conntrack directly on the fixed-rate cadence
                 dev_map = read_proc_net_dev()
                 sample_ts_ms = int(time.time() * 1000)
-                conntrack_lines, prev_ct_bytes, total_ct_count = read_conntrack_lines(ct_path, prev_ct_bytes)
+                conntrack_lines, prev_ct_bytes, total_ct_lines = read_conntrack_lines(ct_path, prev_ct_bytes)
+                kernel_ct_count = read_conntrack_count(total_ct_lines)
                 data = {
                     "probeId": cfg["probe_id"],
                     "timestamp": sample_ts_ms,
@@ -2359,6 +2431,7 @@ def main():
                     "routerClients": clients_snap,
                     "arp": arp_snap,
                     "flows": [],
+                    "conntrackCount": kernel_ct_count,
                     "rawConntrackLines": conntrack_lines,
                 }
 
@@ -2373,14 +2446,14 @@ def main():
                     last_sent_ports_seq = ports_seq
 
                 if last_sys_refresh == 0.0 or mono_now - last_sys_refresh >= cfg["sys_interval"]:
-                    data["system"] = read_system_metrics(total_ct_count or len(conntrack_lines), static_info)
+                    data["system"] = read_system_metrics(kernel_ct_count, static_info)
                     last_sys_refresh = mono_now
                     logger.debug(
-                        f"System metrics: load={data['system']['load1m']} mem={data['system']['memUsedPct']}%"
+                        f"System metrics: load={data['system']['load1m']} mem={data['system']['memUsedPct']}% ct={kernel_ct_count}"
                     )
 
                 ws.send_json({"type": "probe:snapshot", "data": data})
-                logger.debug(f"Sent snapshot: flows={len(conntrack_lines)}/{total_ct_count}")
+                logger.debug(f"Sent snapshot: flows={len(conntrack_lines)}/{kernel_ct_count}")
 
                 # Fixed-rate monotonic schedule keeps tick cadence rock-steady at cfg['interval']s
                 next_tick_at += cfg["interval"]
@@ -2426,26 +2499,28 @@ echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null || true
 HOSTNAME=$(hostname 2>/dev/null || echo router-gateway)
 KERNEL=$(uname -r)
 ARCH=$(uname -m)
-CT_MAX=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo 32768)
+CT_MAX=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || cat /proc/sys/net/ipv4/netfilter/ip_conntrack_max 2>/dev/null || echo 32768)
 TICK=0
 
 while true; do
   RX_BYTES=$(cat /sys/class/net/$WAN_IFACE/statistics/rx_bytes 2>/dev/null || echo 0)
   TX_BYTES=$(cat /sys/class/net/$WAN_IFACE/statistics/tx_bytes 2>/dev/null || echo 0)
+  CT_COUNT=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || cat /proc/sys/net/ipv4/netfilter/ip_conntrack_count 2>/dev/null || wc -l < /proc/net/nf_conntrack 2>/dev/null || echo 0)
 
   SYS_JSON=""
   if [ $((TICK % SYS_EVERY)) -eq 0 ]; then
     UPTIME=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
     LOAD1M=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo 0)
-    SYS_JSON="\\"system\\":{\\"hostname\\":\\"$HOSTNAME\\",\\"kernel\\":\\"$KERNEL\\",\\"arch\\":\\"$ARCH\\",\\"uptimeSec\\":$UPTIME,\\"load1m\\":$LOAD1M,\\"memUsedPct\\":34,\\"conntrackCount\\":0,\\"conntrackMax\\":$CT_MAX},"
+    SYS_JSON="\\"system\\":{\\"hostname\\":\\"$HOSTNAME\\",\\"kernel\\":\\"$KERNEL\\",\\"arch\\":\\"$ARCH\\",\\"uptimeSec\\":$UPTIME,\\"load1m\\":$LOAD1M,\\"memUsedPct\\":34,\\"conntrackCount\\":$CT_COUNT,\\"conntrackMax\\":$CT_MAX},"
   fi
   TICK=$((TICK + 1))
 
   JSON_PAYLOAD=$(awk -v probe="$PROBE_ID" -v iface="$WAN_IFACE" \\
-    -v rxb="$RX_BYTES" -v txb="$TX_BYTES" -v sys="$SYS_JSON" '
+    -v rxb="$RX_BYTES" -v txb="$TX_BYTES" -v ct_cnt="$CT_COUNT" -v ct_max="$CT_MAX" -v sys="$SYS_JSON" '
     BEGIN {
       printf "{\\"probeId\\":\\"%s\\",\\"source\\":\\"live\\",", probe;
       printf "\\"iface\\":{\\"iface\\":\\"%s\\",\\"rxBytes\\":%s,\\"txBytes\\":%s},", iface, rxb, txb;
+      printf "\\"conntrackCount\\":%s,\\"conntrackMax\\":%s,", ct_cnt, ct_max;
       if (sys != "") printf "%s", sys;
       printf "\\"arp\\":[";
       arp_first = 1;
@@ -2596,11 +2671,15 @@ int main(void) {
 
         unsigned long long rxb = read_ull("/sys/class/net/" WAN_IFACE "/statistics/rx_bytes");
         unsigned long long txb = read_ull("/sys/class/net/" WAN_IFACE "/statistics/tx_bytes");
+        unsigned long long ct_cnt = read_ull("/proc/sys/net/netfilter/nf_conntrack_count");
+        unsigned long long ct_max = read_ull("/proc/sys/net/netfilter/nf_conntrack_max");
+        if (ct_max == 0) ct_max = 32768;
 
         int pos = snprintf(buf, 65536,
             "{\\"type\\":\\"probe:snapshot\\",\\"data\\":{\\"probeId\\":\\"${cfg.probeId}\\",\\"source\\":\\"live\\","
-            "\\"iface\\":{\\"iface\\":\\"%s\\",\\"rxBytes\\":%llu,\\"txBytes\\":%llu},\\"flows\\":[],\\"rawConntrackLines\\":[",
-            WAN_IFACE, rxb, txb);
+            "\\"iface\\":{\\"iface\\":\\"%s\\",\\"rxBytes\\":%llu,\\"txBytes\\":%llu},"
+            "\\"conntrackCount\\":%llu,\\"conntrackMax\\":%llu,\\"flows\\":[],\\"rawConntrackLines\\":[",
+            WAN_IFACE, rxb, txb, ct_cnt, ct_max);
 
         FILE *ct = fopen("/proc/net/nf_conntrack", "r");
         if (ct) {

@@ -16,14 +16,18 @@ while true; do
   HOSTNAME=$(hostname 2>/dev/null || echo orbi-gateway)
   KERNEL=$(uname -r)
   ARCH=$(uname -m)
+  CT_COUNT=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || cat /proc/sys/net/ipv4/netfilter/ip_conntrack_count 2>/dev/null || wc -l < /proc/net/nf_conntrack 2>/dev/null || echo 0)
+  CT_MAX=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || cat /proc/sys/net/ipv4/netfilter/ip_conntrack_max 2>/dev/null || echo 32768)
 
   JSON_PAYLOAD=$(awk -v probe="$PROBE_ID" -v iface="$WAN_IFACE" \
     -v rxb="$RX_BYTES" -v txb="$TX_BYTES" \
-    -v up="$UPTIME" -v load="$LOAD1M" -v host="$HOSTNAME" -v kern="$KERNEL" -v arch="$ARCH" '
+    -v up="$UPTIME" -v load="$LOAD1M" -v host="$HOSTNAME" -v kern="$KERNEL" -v arch="$ARCH" \
+    -v ct_cnt="$CT_COUNT" -v ct_max="$CT_MAX" '
     BEGIN {
       printf "{\"probeId\":\"%s\",\"source\":\"live\",", probe;
       printf "\"iface\":{\"iface\":\"%s\",\"rxBytes\":%s,\"txBytes\":%s},", iface, rxb, txb;
-      printf "\"system\":{\"hostname\":\"%s\",\"kernel\":\"%s\",\"arch\":\"%s\",\"uptimeSec\":%s,\"load1m\":%s,\"memUsedPct\":34,\"conntrackCount\":0,\"conntrackMax\":32768},", host, kern, arch, up, load;
+      printf "\"conntrackCount\":%s,\"conntrackMax\":%s,", ct_cnt, ct_max;
+      printf "\"system\":{\"hostname\":\"%s\",\"kernel\":\"%s\",\"arch\":\"%s\",\"uptimeSec\":%s,\"load1m\":%s,\"memUsedPct\":34,\"conntrackCount\":%s,\"conntrackMax\":%s},", host, kern, arch, up, load, ct_cnt, ct_max;
       printf "\"arp\":[";
       arp_first = 1;
     }
