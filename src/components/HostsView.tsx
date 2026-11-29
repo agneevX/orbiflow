@@ -110,9 +110,9 @@ export function HostsView({
   const [typeFilter, setTypeFilter] = useState<HostTypeFilter>('ALL');
   const [vlanFilter, setVlanFilter] = useState<string>('ALL');
   const [showIdle, setShowIdle] = useState(true);
-  // Default to Total Data descending so rows remain calm and do not jump every poll tick
-  const [sortKey, setSortKey] = useState<HostSortKey>('totalBytes');
-  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
+  // Default to IP address ascending so rows remain calm and easy to scan
+  const [sortKey, setSortKey] = useState<HostSortKey>('ip');
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('asc');
   const [columnsOpen, setColumnsOpen] = useState(false);
   const columnsRef = useRef<HTMLDivElement>(null);
 

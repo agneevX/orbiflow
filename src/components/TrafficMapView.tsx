@@ -288,7 +288,7 @@ export function TrafficMapView({
   const [searchQuery, setSearchQuery] = useState('');
   const [connFilter, setConnFilter] = useState<ConnectionFilter>('all');
   const [vlanFilter, setVlanFilter] = useState<string>('ALL');
-  const [sortMode, setSortMode] = useState<ClientSortMode>('name');
+  const [sortMode, setSortMode] = useState<ClientSortMode>('ip');
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() => new Set());
   const [selection, setSelection] = useState<InspectorSelection | null>(null);
   const [satelliteModalOpen, setSatelliteModalOpen] = useState(false);
