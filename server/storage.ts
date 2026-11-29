@@ -6,6 +6,7 @@ import type {
   AlertRule,
   DeviceAlias,
   FeatureVisibility,
+  FlowSampleSnapshot,
   NotificationConfig,
   PersistenceMode,
   SatelliteConfig,
@@ -55,6 +56,7 @@ export interface PersistedUserConfig {
 export interface PersistedEngineState {
   history: TrafficPoint[];
   rollupHistory: TrafficPoint[];
+  flowHistory?: FlowSampleSnapshot[];
   peakRxBps: number;
   peakTxBps: number;
   rules: AlertRule[];
@@ -189,18 +191,96 @@ export class PersistenceStore {
     }
   }
 
-  public loadState(): Partial<PersistedEngineState> | null {
-    if (this.mode !== 'disk') return null;
+  public loadStateFromDisk(dirOverride?: string): Partial<PersistedEngineState> | null {
+    const targetDir = dirOverride || this.activeCacheDir;
     try {
-      const candidate = fs.existsSync(this.stateFile)
-        ? this.stateFile
-        : path.join(this.activeCacheDir, 'orbiflow-state.json');
+      const primary = path.join(targetDir, 'traffic-state.json');
+      const legacy = path.join(targetDir, 'orbiflow-state.json');
+      const candidate = fs.existsSync(primary) ? primary : legacy;
       if (!fs.existsSync(candidate)) return null;
       const raw = fs.readFileSync(candidate, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistedEngineState>;
       return parsed;
     } catch {
       return null;
+    }
+  }
+
+  public loadState(): Partial<PersistedEngineState> | null {
+    if (this.mode !== 'disk') return null;
+    return this.loadStateFromDisk();
+  }
+
+  public copyDiskLogFrom(previousDir: string): boolean {
+    if (!previousDir || previousDir === this.activeCacheDir) return false;
+    try {
+      const prevLog = path.join(previousDir, 'traffic-snapshots.jsonl');
+      if (!fs.existsSync(prevLog)) return false;
+      if (fs.existsSync(this.logFile)) return false;
+      ensureWritableDir(this.activeCacheDir);
+      fs.copyFileSync(prevLog, this.logFile);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public seedSnapshotLogFromHistory(
+    history: TrafficPoint[],
+    source: 'live' | 'simulator' | 'disconnected' = 'live'
+  ): number {
+    if (this.mode !== 'disk' || !Array.isArray(history) || history.length === 0) return 0;
+    try {
+      ensureWritableDir(this.activeCacheDir);
+      let lastLoggedTs = 0;
+      if (fs.existsSync(this.logFile)) {
+        const stat = fs.statSync(this.logFile);
+        if (stat.size > 0) {
+          const readLen = Math.min(stat.size, 8192);
+          const fd = fs.openSync(this.logFile, 'r');
+          try {
+            const buf = Buffer.alloc(readLen);
+            fs.readSync(fd, buf, 0, readLen, stat.size - readLen);
+            const lines = buf.toString('utf8').trim().split('\n');
+            for (let i = lines.length - 1; i >= 0; i--) {
+              try {
+                const parsed = JSON.parse(lines[i]) as { timestamp?: number };
+                if (typeof parsed.timestamp === 'number' && Number.isFinite(parsed.timestamp)) {
+                  lastLoggedTs = parsed.timestamp;
+                  break;
+                }
+              } catch {
+                // Skip truncated leading line if chunk started mid-line
+              }
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
+        }
+      }
+
+      const toAppend = history.filter(
+        (p) => p && Number.isFinite(p.timestamp) && p.timestamp > lastLoggedTs
+      );
+      if (toAppend.length === 0) return 0;
+
+      const lines =
+        toAppend
+          .map((p) =>
+            JSON.stringify({
+              timestamp: p.timestamp,
+              rxBps: p.rxBps,
+              txBps: p.txBps,
+              activeFlows: p.activeFlows ?? 0,
+              source,
+            })
+          )
+          .join('\n') + '\n';
+      fs.appendFileSync(this.logFile, lines);
+      this.persistedCount = Math.max(this.persistedCount, history.length);
+      return toAppend.length;
+    } catch {
+      return 0;
     }
   }
 
@@ -230,10 +310,10 @@ export class PersistenceStore {
     }
   }
 
-  public saveState(state: PersistedEngineState, force = false): void {
-    if (this.mode !== 'disk') return;
+  public saveState(state: PersistedEngineState, force = false): boolean {
+    if (this.mode !== 'disk') return false;
     const now = Date.now();
-    if (!force && now - this.lastDiskWriteMs < 15_000) return;
+    if (!force && now - this.lastDiskWriteMs < 15_000) return false;
     this.lastDiskWriteMs = now;
 
     try {
@@ -241,8 +321,11 @@ export class PersistenceStore {
       const tmp = `${this.stateFile}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(state));
       fs.renameSync(tmp, this.stateFile);
+      this.persistedCount = Math.max(this.persistedCount, state.history.length);
+      return true;
     } catch {
       // Ignore transient disk errors
+      return false;
     }
   }
 

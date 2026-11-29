@@ -1847,6 +1847,68 @@ test('TrafficMonitorEngine surfaces WAN pingMs from server fallback and prefers 
   assert.equal(r2.dashboard.topology?.wan?.pingMs, 9.2);
 });
 
+test('TrafficMonitorEngine mergeFromStorage copies disk history/rollups/flowHistory into memory without overwriting newer RAM samples', () => {
+  const engine = new TrafficMonitorEngine();
+  const now = Date.now();
+
+  // Populate 2 live in-memory ticks (t-6s, t-3s)
+  engine.ingest({
+    probeId: 'orbi-rbr50',
+    timestamp: now - 6_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 1_000_000, txBytes: 100_000 },
+    arp: [],
+    flows: [],
+  });
+  engine.ingest({
+    probeId: 'orbi-rbr50',
+    timestamp: now - 3_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 4_000_000, txBytes: 400_000 },
+    arp: [],
+    flows: [],
+  });
+
+  const liveBefore = engine.getExportableState();
+  assert.equal(liveBefore.history.length, 2);
+  const liveLatestRx = liveBefore.history[1].rxBps;
+
+  // Simulate copying disk cache containing older history points + a colliding timestamp + older rollup + peak
+  const merged = engine.mergeFromStorage(
+    {
+      history: [
+        { timestamp: now - 60_000, rxBps: 500_000, txBps: 50_000, activeFlows: 4 },
+        { timestamp: now - 30_000, rxBps: 600_000, txBps: 60_000, activeFlows: 5 },
+        // Colliding timestamp with live RAM point: live RAM value must win
+        { timestamp: now - 3_000, rxBps: 123, txBps: 45, activeFlows: 1 },
+      ],
+      rollupHistory: [
+        { timestamp: now - 3_600_000, rxBps: 800_000, txBps: 90_000, activeFlows: 8 },
+      ],
+      flowHistory: [
+        { timestamp: now - 60_000, rxBps: 500_000, txBps: 50_000, links: [] },
+      ],
+      peakRxBps: 9_500_000,
+      peakTxBps: 2_200_000,
+    },
+    now
+  );
+
+  assert.equal(merged.addedHistory, 2);
+  assert.equal(merged.addedRollup, 1);
+  assert.equal(merged.addedFlowHistory, 1);
+
+  const after = engine.getExportableState();
+  assert.equal(after.history.length, 4);
+  assert.equal(after.history[0].timestamp, now - 60_000);
+  assert.equal(after.history[3].timestamp, now - 3_000);
+  assert.equal(after.history[3].rxBps, liveLatestRx, 'live RAM sample must win on timestamp tie');
+  assert.equal(after.rollupHistory.length, 1);
+  assert.ok(after.flowHistory.some((s) => s.timestamp === now - 60_000));
+  assert.equal(after.peakRxBps, 9_500_000);
+  assert.equal(after.peakTxBps, 2_200_000);
+});
+
 
 
 

@@ -708,6 +708,7 @@ export class TrafficMonitorEngine {
     saved: {
       history?: TrafficPoint[];
       rollupHistory?: TrafficPoint[];
+      flowHistory?: FlowSampleSnapshot[];
       peakRxBps?: number;
       peakTxBps?: number;
       rules?: AlertRule[];
@@ -761,6 +762,26 @@ export class TrafficMonitorEngine {
       }
       this.rollupHistory = deduped.slice(-this.maxRollupPoints);
     }
+    if (Array.isArray(saved.flowHistory)) {
+      const sortedFlows = saved.flowHistory
+        .filter(
+          (s) =>
+            s &&
+            Number.isFinite(s.timestamp) &&
+            s.timestamp >= historyCutoff &&
+            Array.isArray(s.links)
+        )
+        .sort((a, b) => a.timestamp - b.timestamp);
+      const dedupedFlows: FlowSampleSnapshot[] = [];
+      for (const s of sortedFlows) {
+        if (dedupedFlows.length > 0 && dedupedFlows[dedupedFlows.length - 1].timestamp === s.timestamp) {
+          dedupedFlows[dedupedFlows.length - 1] = s;
+        } else {
+          dedupedFlows.push(s);
+        }
+      }
+      this.flowHistory = dedupedFlows.slice(-this.maxFlowHistoryPoints);
+    }
     if (typeof saved.peakRxBps === 'number') this.peakRxBps = saved.peakRxBps;
     if (typeof saved.peakTxBps === 'number') this.peakTxBps = saved.peakTxBps;
     if (Array.isArray(saved.rules) && saved.rules.length > 0) this.rules = saved.rules;
@@ -776,23 +797,185 @@ export class TrafficMonitorEngine {
     }
     this.latestSnapshot = {
       ...this.latestSnapshot,
+      kpis: {
+        ...this.latestSnapshot.kpis,
+        peakRxBps: Math.round(this.peakRxBps),
+        peakTxBps: Math.round(this.peakTxBps),
+      },
       history: [...this.history],
       rollupHistory: [...this.rollupHistory],
+      flowHistory: [...this.flowHistory],
       rules: this.rules.map((r) => ({ ...r })),
       alerts: this.alerts.map((a) => ({ ...a })),
       serverConfig: { ...this.serverConfig },
     };
     this.revisions.history += 1;
     this.revisions.rollup += 1;
+    this.revisions.clientLinks += 1;
     this.revisions.rules += 1;
     this.revisions.alerts += 1;
     this.revisions.serverConfig += 1;
+  }
+
+  /**
+   * Non-destructively merges saved disk cache into the active in-memory cache.
+   * Live in-memory points always win on timestamp collisions while non-overlapping
+   * disk history, rollups, flow samples, peaks, and alerts are preserved.
+   */
+  public mergeFromStorage(
+    saved: {
+      history?: TrafficPoint[];
+      rollupHistory?: TrafficPoint[];
+      flowHistory?: FlowSampleSnapshot[];
+      peakRxBps?: number;
+      peakTxBps?: number;
+      alerts?: AlertEvent[];
+    },
+    now = Date.now()
+  ): {
+    historyCount: number;
+    rollupCount: number;
+    flowHistoryCount: number;
+    addedHistory: number;
+    addedRollup: number;
+    addedFlowHistory: number;
+  } {
+    const historyCutoff = now - this.maxHistoryAgeMs;
+    const rollupCutoff = now - this.maxRollupAgeMs;
+    const prevHistoryLen = this.history.length;
+    const prevRollupLen = this.rollupHistory.length;
+    const prevFlowLen = this.flowHistory.length;
+
+    let addedHistory = 0;
+    if (Array.isArray(saved.history) && saved.history.length > 0) {
+      const byTs = new Map<number, TrafficPoint>();
+      for (const p of saved.history) {
+        if (
+          p &&
+          Number.isFinite(p.timestamp) &&
+          p.timestamp >= historyCutoff &&
+          Number.isFinite(p.rxBps) &&
+          Number.isFinite(p.txBps)
+        ) {
+          byTs.set(p.timestamp, p);
+        }
+      }
+      for (const p of this.history) {
+        if (p && Number.isFinite(p.timestamp) && p.timestamp >= historyCutoff) {
+          byTs.set(p.timestamp, p); // In-memory live sample wins on tie
+        }
+      }
+      const merged = Array.from(byTs.values())
+        .sort((a, b) => a.timestamp - b.timestamp)
+        .slice(-this.maxHistoryPoints);
+      addedHistory = Math.max(0, merged.length - prevHistoryLen);
+      this.history = merged;
+    }
+
+    let addedRollup = 0;
+    if (Array.isArray(saved.rollupHistory) && saved.rollupHistory.length > 0) {
+      const byTs = new Map<number, TrafficPoint>();
+      for (const p of saved.rollupHistory) {
+        if (
+          p &&
+          Number.isFinite(p.timestamp) &&
+          p.timestamp >= rollupCutoff &&
+          Number.isFinite(p.rxBps) &&
+          Number.isFinite(p.txBps)
+        ) {
+          byTs.set(p.timestamp, p);
+        }
+      }
+      for (const p of this.rollupHistory) {
+        if (p && Number.isFinite(p.timestamp) && p.timestamp >= rollupCutoff) {
+          byTs.set(p.timestamp, p);
+        }
+      }
+      const merged = Array.from(byTs.values())
+        .sort((a, b) => a.timestamp - b.timestamp)
+        .slice(-this.maxRollupPoints);
+      addedRollup = Math.max(0, merged.length - prevRollupLen);
+      this.rollupHistory = merged;
+    }
+
+    let addedFlowHistory = 0;
+    if (Array.isArray(saved.flowHistory) && saved.flowHistory.length > 0) {
+      const byTs = new Map<number, FlowSampleSnapshot>();
+      for (const s of saved.flowHistory) {
+        if (s && Number.isFinite(s.timestamp) && s.timestamp >= historyCutoff && Array.isArray(s.links)) {
+          byTs.set(s.timestamp, s);
+        }
+      }
+      for (const s of this.flowHistory) {
+        if (s && Number.isFinite(s.timestamp) && s.timestamp >= historyCutoff) {
+          byTs.set(s.timestamp, s);
+        }
+      }
+      const merged = Array.from(byTs.values())
+        .sort((a, b) => a.timestamp - b.timestamp)
+        .slice(-this.maxFlowHistoryPoints);
+      addedFlowHistory = Math.max(0, merged.length - prevFlowLen);
+      this.flowHistory = merged;
+    }
+
+    if (typeof saved.peakRxBps === 'number' && Number.isFinite(saved.peakRxBps)) {
+      this.peakRxBps = Math.max(this.peakRxBps, saved.peakRxBps);
+    }
+    if (typeof saved.peakTxBps === 'number' && Number.isFinite(saved.peakTxBps)) {
+      this.peakTxBps = Math.max(this.peakTxBps, saved.peakTxBps);
+    }
+
+    let alertsChanged = false;
+    if (Array.isArray(saved.alerts) && saved.alerts.length > 0) {
+      const byId = new Map<string, AlertEvent>();
+      for (const a of saved.alerts) {
+        if (a && a.id) byId.set(a.id, a);
+      }
+      for (const a of this.alerts) {
+        if (a && a.id) byId.set(a.id, a);
+      }
+      const mergedAlerts = Array.from(byId.values())
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .slice(0, 200);
+      if (mergedAlerts.length !== this.alerts.length) {
+        alertsChanged = true;
+      }
+      this.alerts = mergedAlerts;
+    }
+
+    this.latestSnapshot = {
+      ...this.latestSnapshot,
+      kpis: {
+        ...this.latestSnapshot.kpis,
+        peakRxBps: Math.round(this.peakRxBps),
+        peakTxBps: Math.round(this.peakTxBps),
+      },
+      history: [...this.history],
+      rollupHistory: [...this.rollupHistory],
+      flowHistory: [...this.flowHistory],
+      alerts: this.alerts.map((a) => ({ ...a })),
+    };
+
+    if (addedHistory > 0) this.revisions.history += 1;
+    if (addedRollup > 0) this.revisions.rollup += 1;
+    if (addedFlowHistory > 0) this.revisions.clientLinks += 1;
+    if (alertsChanged) this.revisions.alerts += 1;
+
+    return {
+      historyCount: this.history.length,
+      rollupCount: this.rollupHistory.length,
+      flowHistoryCount: this.flowHistory.length,
+      addedHistory,
+      addedRollup,
+      addedFlowHistory,
+    };
   }
 
   public getExportableState() {
     return {
       history: this.history,
       rollupHistory: this.rollupHistory,
+      flowHistory: this.flowHistory,
       peakRxBps: this.peakRxBps,
       peakTxBps: this.peakTxBps,
       rules: this.rules,

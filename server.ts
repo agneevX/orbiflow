@@ -811,12 +811,6 @@ async function startServer() {
         ? body.probeToken.trim()
         : engine.getSnapshot().serverConfig.probeToken;
 
-    if (typeof body.cacheDir === 'string' && body.cacheDir.trim()) {
-      storage.setCacheDir(body.cacheDir);
-    }
-    if (body.persistenceMode === 'memory' || body.persistenceMode === 'disk') {
-      storage.setMode(body.persistenceMode);
-    }
     const currentCfg = engine.getSnapshot().serverConfig;
     const nextInferDeviceNames =
       typeof body.inferDeviceNames === 'boolean'
@@ -903,6 +897,88 @@ async function startServer() {
         ? sanitizeFeatureVisibility(body.featureVisibility, currentCfg.featureVisibility)
         : currentCfg.featureVisibility;
 
+    // Copy/merge cached history bidirectionally when switching between memory and disk storage (or changing cacheDir)
+    const prevMode = storage.getMode();
+    const prevActiveCacheDir = storage.getActiveCacheDir();
+    const requestedMode: PersistenceMode =
+      body.persistenceMode === 'memory' || body.persistenceMode === 'disk'
+        ? body.persistenceMode
+        : prevMode;
+
+    if (typeof body.cacheDir === 'string' && body.cacheDir.trim()) {
+      storage.setCacheDir(body.cacheDir);
+    }
+    const nextActiveCacheDir = storage.getActiveCacheDir();
+    const dirChanged = nextActiveCacheDir !== prevActiveCacheDir;
+
+    let historyMergedFromDisk = false;
+    let storageMigration: {
+      direction: 'memory-to-disk' | 'disk-to-memory' | 'dir-change';
+      historyPoints: number;
+      rollupPoints: number;
+    } | null = null;
+
+    if (prevMode === 'disk' && requestedMode === 'memory') {
+      // Storage -> Memory: copy any disk-stored history/rollups/flows into RAM before switching to memory-only
+      const diskState =
+        storage.loadStateFromDisk(prevActiveCacheDir) ||
+        (dirChanged ? storage.loadStateFromDisk(nextActiveCacheDir) : null);
+      if (diskState) {
+        const merged = engine.mergeFromStorage(diskState);
+        if (merged.addedHistory > 0 || merged.addedRollup > 0 || merged.addedFlowHistory > 0) {
+          historyMergedFromDisk = true;
+        }
+      }
+      storage.setMode('memory');
+      const exported = engine.getExportableState();
+      storageMigration = {
+        direction: 'disk-to-memory',
+        historyPoints: exported.history.length,
+        rollupPoints: exported.rollupHistory.length,
+      };
+    } else if (prevMode === 'memory' && requestedMode === 'disk') {
+      // Memory -> Storage: preserve any non-overlapping older disk history, then copy full RAM cache to disk
+      storage.setMode('disk');
+      const existingDiskState = storage.loadStateFromDisk();
+      if (existingDiskState) {
+        const merged = engine.mergeFromStorage(existingDiskState);
+        if (merged.addedHistory > 0 || merged.addedRollup > 0 || merged.addedFlowHistory > 0) {
+          historyMergedFromDisk = true;
+        }
+      }
+      const exported = engine.getExportableState();
+      storageMigration = {
+        direction: 'memory-to-disk',
+        historyPoints: exported.history.length,
+        rollupPoints: exported.rollupHistory.length,
+      };
+    } else {
+      storage.setMode(requestedMode);
+      if (requestedMode === 'disk' && dirChanged) {
+        const oldDiskState = storage.loadStateFromDisk(prevActiveCacheDir);
+        const newDiskState = storage.loadStateFromDisk(nextActiveCacheDir);
+        if (oldDiskState) {
+          const m1 = engine.mergeFromStorage(oldDiskState);
+          if (m1.addedHistory > 0 || m1.addedRollup > 0 || m1.addedFlowHistory > 0) {
+            historyMergedFromDisk = true;
+          }
+        }
+        if (newDiskState) {
+          const m2 = engine.mergeFromStorage(newDiskState);
+          if (m2.addedHistory > 0 || m2.addedRollup > 0 || m2.addedFlowHistory > 0) {
+            historyMergedFromDisk = true;
+          }
+        }
+        storage.copyDiskLogFrom(prevActiveCacheDir);
+        const exported = engine.getExportableState();
+        storageMigration = {
+          direction: 'dir-change',
+          historyPoints: exported.history.length,
+          rollupPoints: exported.rollupHistory.length,
+        };
+      }
+    }
+
     engine.updateServerConfig({
       probeToken: nextProbeToken,
       persistenceMode: storage.getMode(),
@@ -925,15 +1001,33 @@ async function startServer() {
       lanResolver.prefetchIps(engine.getSnapshot().hosts.map((h) => h.ip));
     }
     engine.refreshLanHostnames((ip) => lanResolver.lookup(ip));
-    syncStatsAndPersist();
     persistUserConfig();
-    storage.saveState(engine.getExportableState(), true);
+
+    // Flush state & backfill snapshot log to disk BEFORE reading disk stats so UI immediately sees copied size
+    if (storage.getMode() === 'disk') {
+      const exportState = engine.getExportableState();
+      storage.saveState(exportState, true);
+      if (storageMigration?.direction === 'memory-to-disk' || storageMigration?.direction === 'dir-change') {
+        storage.seedSnapshotLogFromHistory(exportState.history, engine.getSnapshot().probe.mode);
+      }
+    }
+
+    syncStatsAndPersist();
+
+    if (historyMergedFromDisk) {
+      for (const client of dashboardWss.clients) {
+        const wsState = dashboardClients.get(client);
+        if (wsState) wsState.needsHistoryResync = true;
+      }
+    }
+
     const snap = engine.getSnapshot();
     broadcastDashboardDelta(false);
     res.json({
       serverConfig: snap.serverConfig,
       serverStats: snap.serverStats,
       snapshot: snap,
+      ...(storageMigration ? { storageMigration } : {}),
     });
   });
 

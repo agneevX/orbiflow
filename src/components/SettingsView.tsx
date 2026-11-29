@@ -314,6 +314,7 @@ export function SettingsView({
     }
     setRdnsServerError('');
     setLanDnsServerError('');
+    const modeChanged = persistenceMode !== serverConfig.persistenceMode;
     setSaving(true);
     try {
       await onSaveSettings({
@@ -328,8 +329,14 @@ export function SettingsView({
         timeFormat,
         featureVisibility,
       });
-      setSavedNotice('Settings saved');
-      setTimeout(() => setSavedNotice(''), 2800);
+      setSavedNotice(
+        modeChanged
+          ? persistenceMode === 'disk'
+            ? 'Saved · copied memory cache to disk'
+            : 'Saved · copied disk cache to memory'
+          : 'Settings saved'
+      );
+      setTimeout(() => setSavedNotice(''), 3200);
     } finally {
       setSaving(false);
     }
@@ -946,8 +953,7 @@ export function SettingsView({
                         {persistenceMode === 'memory' ? (
                           <>
                             Keeps high-res samples and 6-hour summaries in RAM with zero disk
-                            writes. Settings in <span className="font-mono">config.json</span>{' '}
-                            always persist.
+                            writes. Switching modes copies your cached history automatically.
                           </>
                         ) : (
                           <>
@@ -956,7 +962,8 @@ export function SettingsView({
                               label="JSONL"
                               tip="JSON Lines — an append-only text format storing one timestamped snapshot per line, rotated automatically above 5 MB."
                             />{' '}
-                            logs to disk so charts stay populated across restarts.
+                            logs to disk across restarts. Switching modes copies your cached history
+                            automatically.
                           </>
                         )}
                       </p>
