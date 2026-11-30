@@ -53,7 +53,20 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const SERVER_PORT = 3000;
+function readCliFlag(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const prefix = `${flag}=`;
+  const eqArg = process.argv.find((a) => a.startsWith(prefix));
+  return eqArg ? eqArg.slice(prefix.length) : undefined;
+}
+
+const parsedPort = Number(readCliFlag('--port') || process.env.PORT || 3000);
+const SERVER_PORT =
+  Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 3000;
+const SERVER_HOST = readCliFlag('--host') || '0.0.0.0';
 const DIST_PATH = path.resolve(__dirname, 'dist');
 const IS_DEV =
   process.argv.includes('--dev') || !fs.existsSync(path.join(DIST_PATH, 'index.html'));
@@ -516,26 +529,50 @@ async function startServer() {
     return Array.from(new Set(candidates));
   };
 
-  if (IS_DEV && simulator && engine.isSimulatorEnabled() && engine.getSnapshot().history.length === 0) {
-    const now = Date.now();
-    const sixHoursAgo = now - 360 * 60_000;
-    // Seed 298 minutes of 1m rollups followed by 62 minutes of 3s high-res samples so all 5
-    // windows (5m, 15m, 1h, 3h, 6h) start full with exact 100-point dynamic resolution.
-    for (let m = 0; m < 298; m++) {
-      engine.ingest(simulator.nextSnapshot(sixHoursAgo + m * 60_000, 60));
+  const needsSimulatorSeed =
+    IS_DEV && Boolean(simulator) && engine.isSimulatorEnabled() && engine.getSnapshot().history.length === 0;
+  let simulatorSeedDone = !needsSimulatorSeed;
+
+  const seedSimulatorHistoryAsync = async () => {
+    if (!needsSimulatorSeed || !simulator) return;
+    try {
+      const now = Date.now();
+      const sixHoursAgo = now - 360 * 60_000;
+      const CHUNK_SIZE = 120;
+
+      // Seed 298 minutes of 1m rollups followed by 62 minutes of 3s high-res samples
+      // in non-blocking chunks so port 3000 responds immediately during startup.
+      for (let m = 0; m < 298; m++) {
+        if (engine.hasActiveLiveProbe() || !engine.isSimulatorEnabled()) break;
+        engine.ingest(simulator.nextSnapshot(sixHoursAgo + m * 60_000, 60));
+        if ((m + 1) % CHUNK_SIZE === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+      const totalRecentTicks = 1240; // 62 minutes at 3s intervals
+      const startRecent = now - totalRecentTicks * 3_000;
+      for (let s = 0; s <= totalRecentTicks; s++) {
+        if (engine.hasActiveLiveProbe() || !engine.isSimulatorEnabled()) break;
+        const resolveNames = s >= totalRecentTicks - 10;
+        engine.ingest(
+          simulator.nextSnapshot(startRecent + s * 3_000, 3),
+          resolveNames ? (ip) => rdnsCache.lookup(ip) : undefined,
+          resolveNames ? (ip) => lanResolver.lookup(ip) : undefined
+        );
+        if ((s + 1) % CHUNK_SIZE === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+      lanResolver.setFallbackServers(deriveLanFallbackDnsServers());
+      for (const client of dashboardWss.clients) {
+        const st = dashboardClients.get(client);
+        if (st) st.needsHistoryResync = true;
+      }
+      broadcastDashboardDelta(true);
+    } finally {
+      simulatorSeedDone = true;
     }
-    const totalRecentTicks = 1240; // 62 minutes at 3s intervals
-    const startRecent = now - totalRecentTicks * 3_000;
-    for (let s = 0; s <= totalRecentTicks; s++) {
-      const resolveNames = s >= totalRecentTicks - 10;
-      engine.ingest(
-        simulator.nextSnapshot(startRecent + s * 3_000, 3),
-        resolveNames ? (ip) => rdnsCache.lookup(ip) : undefined,
-        resolveNames ? (ip) => lanResolver.lookup(ip) : undefined
-      );
-    }
-    lanResolver.setFallbackServers(deriveLanFallbackDnsServers());
-  }
+  };
 
   const dispatchAlertsAsync = (alerts: AlertEvent[]) => {
     for (const alert of alerts) {
@@ -739,6 +776,7 @@ async function startServer() {
   const simTimer =
     IS_DEV && simulator
       ? setInterval(() => {
+          if (!simulatorSeedDone) return;
           if (engine.hasActiveLiveProbe()) return;
           if (!engine.isSimulatorEnabled()) return;
           handleIngestSnapshot(simulator.nextSnapshot(Date.now(), 3));
@@ -1295,12 +1333,15 @@ async function startServer() {
     });
   }
 
-  server.listen(SERVER_PORT, '0.0.0.0', () => {
+  server.listen(SERVER_PORT, SERVER_HOST, () => {
     const uid = typeof process.getuid === 'function' ? process.getuid() : 'n/a';
     const gid = typeof process.getgid === 'function' ? process.getgid() : 'n/a';
     console.log(
-      `OrbiFlow listening on http://0.0.0.0:${SERVER_PORT} (mode=${IS_DEV ? 'development' : 'production'}, uid=${uid}, gid=${gid})`
+      `OrbiFlow listening on http://${SERVER_HOST}:${SERVER_PORT} (mode=${IS_DEV ? 'development' : 'production'}, uid=${uid}, gid=${gid})`
     );
+    if (needsSimulatorSeed) {
+      void seedSimulatorHistoryAsync();
+    }
   });
 
   process.on('SIGTERM', () => {

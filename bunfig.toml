@@ -1,0 +1,4 @@
+[install]
+# Skip optional native C++ postinstall builds (e.g. ssh2/cpu-features node-gyp)
+# so cold-start dependency installs complete quickly without timing out dev server startup.
+ignoreScripts = true
