@@ -11,7 +11,12 @@ import { TrafficMonitorEngine, exportFlowsToCsv } from './src/lib/telemetryEngin
 import { OrbiProbeSimulator } from './server/simulator';
 import { RdnsCache } from './server/rdnsCache';
 import { LanResolver } from './server/lanResolver';
-import { LanServiceDiscovery } from './server/serviceDiscovery';
+import {
+  DEFAULT_SERVICE_DISCOVERY_ENABLED,
+  DEFAULT_SERVICE_DISCOVERY_INTERVAL_SEC,
+  LanServiceDiscovery,
+  clampServiceDiscoveryIntervalSec,
+} from './server/serviceDiscovery';
 import { NotificationDispatcher } from './server/notifications';
 import { SatelliteSshPoller, validateSatelliteInput } from './server/satellitePoller';
 import { deployAndRestartRouterAgent } from './server/routerDeployer';
@@ -104,7 +109,10 @@ async function startServer() {
     ttlSec: DEFAULT_LAN_DNS_TTL_SEC,
     stripDomain: DEFAULT_STRIP_LAN_DOMAIN,
   });
-  const serviceDiscovery = new LanServiceDiscovery();
+  const serviceDiscovery = new LanServiceDiscovery({
+    enabled: DEFAULT_SERVICE_DISCOVERY_ENABLED,
+    intervalSec: DEFAULT_SERVICE_DISCOVERY_INTERVAL_SEC,
+  });
   const notifier = new NotificationDispatcher();
 
   const engine = new TrafficMonitorEngine();
@@ -177,6 +185,21 @@ async function startServer() {
           ? savedUserConfig.stripLanDomain
           : undefined,
     });
+    if (
+      typeof savedUserConfig.serviceDiscoveryEnabled === 'boolean' ||
+      savedUserConfig.serviceDiscoveryIntervalSec !== undefined
+    ) {
+      serviceDiscovery.updateConfig({
+        enabled:
+          typeof savedUserConfig.serviceDiscoveryEnabled === 'boolean'
+            ? savedUserConfig.serviceDiscoveryEnabled
+            : undefined,
+        intervalSec:
+          savedUserConfig.serviceDiscoveryIntervalSec !== undefined
+            ? clampServiceDiscoveryIntervalSec(savedUserConfig.serviceDiscoveryIntervalSec)
+            : undefined,
+      });
+    }
     if (typeof savedUserConfig.inferDeviceNames === 'boolean') {
       initialInferDeviceNames = savedUserConfig.inferDeviceNames;
     }
@@ -250,6 +273,8 @@ async function startServer() {
     lanDnsServer: lanResolver.getConfig().server,
     lanDnsTtlSec: lanResolver.getConfig().ttlSec,
     stripLanDomain: lanResolver.getConfig().stripDomain,
+    serviceDiscoveryEnabled: serviceDiscovery.getConfig().enabled,
+    serviceDiscoveryIntervalSec: serviceDiscovery.getConfig().intervalSec,
     inferDeviceNames: initialInferDeviceNames,
     dhcpLeasesPath: initialDhcpLeasesPath,
     ispName: initialIspName,
@@ -380,45 +405,26 @@ async function startServer() {
             return;
           }
           const val = parseFloat(match[1]);
-          resolve(Number.isFinite(val) && val >= 0 ? Number(val.toFixed(1)) : null);
+          resolve(Number.isFinite(val) && val >= 0 ? Math.round(val) : null);
         }
       );
     });
 
-  const measureTcpPingMs = (target: string, port = 443): Promise<number | null> =>
-    new Promise((resolve) => {
-      const started = performance.now();
-      let settled = false;
-      const done = (val: number | null) => {
-        if (settled) return;
-        settled = true;
-        socket.destroy();
-        resolve(val);
-      };
-      const socket = net.createConnection({ host: target, port });
-      socket.setTimeout(2500);
-      socket.once('connect', () => {
-        const elapsed = performance.now() - started;
-        done(Number.isFinite(elapsed) && elapsed >= 0 ? Number(elapsed.toFixed(1)) : null);
-      });
-      socket.once('timeout', () => done(null));
-      socket.once('error', () => done(null));
-    });
-
   let wanPingInFlight = false;
+  let lastServerPingTarget = '';
   const pollServerWanPing = async () => {
     if (wanPingInFlight) return;
+    if (!engine.hasActiveLiveProbe() && engine.isSimulatorEnabled()) return;
+    const wanIp = engine.getSnapshot().topology?.wan?.ip?.trim();
+    if (!wanIp || net.isIP(wanIp) === 0) return;
     wanPingInFlight = true;
     try {
-      for (const target of ['1.1.1.1', '8.8.8.8']) {
-        const icmp = await measureIcmpPingMs(target);
-        const rtt = icmp ?? (await measureTcpPingMs(target, 443));
-        if (rtt !== null) {
-          const changed = engine.setServerWanPing(rtt, target);
-          if (changed) {
-            broadcastDashboardDelta(false);
-          }
-          break;
+      const rtt = await measureIcmpPingMs(wanIp);
+      if (rtt !== null) {
+        lastServerPingTarget = wanIp;
+        const changed = engine.setServerWanPing(rtt, wanIp);
+        if (changed) {
+          broadcastDashboardDelta(false);
         }
       }
     } finally {
@@ -446,6 +452,8 @@ async function startServer() {
       lanDnsServer: snap.serverConfig.lanDnsServer,
       lanDnsTtlSec: snap.serverConfig.lanDnsTtlSec,
       stripLanDomain: snap.serverConfig.stripLanDomain,
+      serviceDiscoveryEnabled: snap.serverConfig.serviceDiscoveryEnabled,
+      serviceDiscoveryIntervalSec: snap.serverConfig.serviceDiscoveryIntervalSec,
       inferDeviceNames: snap.serverConfig.inferDeviceNames,
       dhcpLeasesPath: snap.serverConfig.dhcpLeasesPath,
       ispName: snap.serverConfig.ispName,
@@ -495,7 +503,9 @@ async function startServer() {
   serviceDiscovery.setOnDiscovered(() => {
     scheduleLanHostnameBroadcast();
   });
-  serviceDiscovery.start();
+  if (serviceDiscovery.isEnabled()) {
+    serviceDiscovery.start();
+  }
 
   const deriveLanFallbackDnsServers = (
     wanDns?: string[],
@@ -597,6 +607,7 @@ async function startServer() {
       lanDnsHits: lStats.hits,
       lanDnsMisses: lStats.misses,
       lanDnsResolved: lStats.resolved,
+      serviceDiscoveryCount: serviceDiscovery.getStats().discoveredCount,
     });
   };
 
@@ -608,10 +619,10 @@ async function startServer() {
       snapshot,
       (ip) => rdnsCache.lookup(ip),
       (ip) => lanResolver.lookup(ip),
-      (ip) => serviceDiscovery.lookup(ip)
+      (ip) => (serviceDiscovery.isEnabled() ? serviceDiscovery.lookup(ip) : null)
     );
     // Trigger lightweight unicast NetBIOS/mDNS probes for live LAN hosts without a resolved name
-    if (snapshot.source === 'live') {
+    if (snapshot.source === 'live' && serviceDiscovery.isEnabled()) {
       const probeTargets = dashboard.hosts
         .filter((h) => h.nameSource === 'ip' || h.nameSource === 'fingerprint')
         .map((h) => h.ip);
@@ -623,6 +634,14 @@ async function startServer() {
     lanResolver.setFallbackServers(
       deriveLanFallbackDnsServers(snapshot.wan?.dns, snapshot.subnets)
     );
+    if (
+      snapshot.source === 'live' &&
+      snapshot.wan?.ip &&
+      net.isIP(snapshot.wan.ip.trim()) !== 0 &&
+      snapshot.wan.ip.trim() !== lastServerPingTarget
+    ) {
+      void pollServerWanPing();
+    }
     storage.appendSnapshotLog({
       timestamp: snapshot.timestamp,
       rxBps: dashboard.kpis.rxBps,
@@ -850,6 +869,19 @@ async function startServer() {
         : engine.getSnapshot().serverConfig.probeToken;
 
     const currentCfg = engine.getSnapshot().serverConfig;
+    const nextServiceDiscoveryEnabled =
+      typeof body.serviceDiscoveryEnabled === 'boolean'
+        ? body.serviceDiscoveryEnabled
+        : currentCfg.serviceDiscoveryEnabled;
+    const nextServiceDiscoveryIntervalSec =
+      body.serviceDiscoveryIntervalSec !== undefined
+        ? clampServiceDiscoveryIntervalSec(body.serviceDiscoveryIntervalSec)
+        : currentCfg.serviceDiscoveryIntervalSec;
+    serviceDiscovery.updateConfig({
+      enabled: nextServiceDiscoveryEnabled,
+      intervalSec: nextServiceDiscoveryIntervalSec,
+    });
+
     const nextInferDeviceNames =
       typeof body.inferDeviceNames === 'boolean'
         ? body.inferDeviceNames
@@ -1025,6 +1057,8 @@ async function startServer() {
       lanDnsEnabled: lanResolver.getConfig().enabled,
       lanDnsServer: lanResolver.getConfig().server,
       stripLanDomain: lanResolver.getConfig().stripDomain,
+      serviceDiscoveryEnabled: serviceDiscovery.getConfig().enabled,
+      serviceDiscoveryIntervalSec: serviceDiscovery.getConfig().intervalSec,
       inferDeviceNames: nextInferDeviceNames,
       dhcpLeasesPath: nextDhcpLeasesPath,
       ispName: nextIspName,
@@ -1038,7 +1072,10 @@ async function startServer() {
     if (lanResolver.getConfig().enabled) {
       lanResolver.prefetchIps(engine.getSnapshot().hosts.map((h) => h.ip));
     }
-    engine.refreshLanHostnames((ip) => lanResolver.lookup(ip));
+    engine.refreshLanHostnames(
+      (ip) => lanResolver.lookup(ip),
+      (ip) => (serviceDiscovery.isEnabled() ? serviceDiscovery.lookup(ip) : null)
+    );
     persistUserConfig();
 
     // Flush state & backfill snapshot log to disk BEFORE reading disk stats so UI immediately sees copied size
@@ -1066,6 +1103,24 @@ async function startServer() {
       serverStats: snap.serverStats,
       snapshot: snap,
       ...(storageMigration ? { storageMigration } : {}),
+    });
+  });
+
+  app.post('/api/discovery/scan', (_req, res) => {
+    if (!serviceDiscovery.isEnabled()) {
+      res.status(400).json({ ok: false, error: 'Local service discovery is disabled' });
+      return;
+    }
+    const unresolvedIps = engine
+      .getSnapshot()
+      .hosts.filter((h) => h.nameSource === 'ip' || h.nameSource === 'fingerprint')
+      .map((h) => h.ip);
+    serviceDiscovery.scanNow(unresolvedIps);
+    syncStatsAndPersist();
+    res.json({
+      ok: true,
+      probedCount: unresolvedIps.length,
+      discoveredCount: serviceDiscovery.getStats().discoveredCount,
     });
   });
 

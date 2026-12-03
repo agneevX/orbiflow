@@ -38,6 +38,8 @@ export interface PersistedUserConfig {
   lanDnsServer?: string;
   lanDnsTtlSec?: number;
   stripLanDomain?: boolean;
+  serviceDiscoveryEnabled?: boolean;
+  serviceDiscoveryIntervalSec?: number;
   inferDeviceNames?: boolean;
   dhcpLeasesPath?: string;
   ispName?: string;

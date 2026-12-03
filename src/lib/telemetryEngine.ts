@@ -354,6 +354,8 @@ export class TrafficMonitorEngine {
     lanDnsServer: '',
     lanDnsTtlSec: 300,
     stripLanDomain: true,
+    serviceDiscoveryEnabled: true,
+    serviceDiscoveryIntervalSec: 60,
     inferDeviceNames: true,
     dhcpLeasesPath: '',
     ispName: 'Internet',
@@ -395,6 +397,7 @@ export class TrafficMonitorEngine {
     lanDnsHits: 0,
     lanDnsMisses: 0,
     lanDnsResolved: 0,
+    serviceDiscoveryCount: 0,
     randomizedMacCount: 0,
   };
 
@@ -589,22 +592,25 @@ export class TrafficMonitorEngine {
       });
     }
 
+    const wanIp = this.wanDetails?.ip?.trim();
     const freshServerPing =
-      this.serverWanPing && Date.now() - this.serverWanPing.updatedAt <= 180_000
+      this.serverWanPing &&
+      Date.now() - this.serverWanPing.updatedAt <= 180_000 &&
+      (!wanIp || this.serverWanPing.pingTarget === wanIp)
         ? this.serverWanPing
         : null;
     const probePingMs =
       this.wanDetails &&
+      wanIp &&
       typeof this.wanDetails.pingMs === 'number' &&
       Number.isFinite(this.wanDetails.pingMs) &&
-      this.wanDetails.pingMs >= 0
-        ? this.wanDetails.pingMs
+      this.wanDetails.pingMs >= 0 &&
+      (!this.wanDetails.pingTarget || this.wanDetails.pingTarget === wanIp)
+        ? Math.round(this.wanDetails.pingMs)
         : undefined;
-    const effectivePingMs = probePingMs ?? freshServerPing?.pingMs;
+    const effectivePingMs = freshServerPing?.pingMs ?? probePingMs;
     const effectivePingTarget =
-      probePingMs !== undefined
-        ? this.wanDetails?.pingTarget || '1.1.1.1'
-        : freshServerPing?.pingTarget;
+      freshServerPing?.pingTarget ?? (probePingMs !== undefined ? wanIp : undefined);
 
     const wan: WanDetails | undefined = this.wanDetails
       ? {
@@ -636,13 +642,14 @@ export class TrafficMonitorEngine {
     };
   }
 
-  public setServerWanPing(pingMs: number, pingTarget = '1.1.1.1', now = Date.now()): boolean {
-    if (!Number.isFinite(pingMs) || pingMs < 0 || pingMs > 10_000) return false;
-    const rounded = Number(pingMs.toFixed(1));
+  public setServerWanPing(pingMs: number, pingTarget: string, now = Date.now()): boolean {
+    const cleanTarget = pingTarget.trim();
+    if (!cleanTarget || !Number.isFinite(pingMs) || pingMs < 0 || pingMs > 10_000) return false;
+    const rounded = Math.round(pingMs);
     const prev = this.serverWanPing;
     this.serverWanPing = {
       pingMs: rounded,
-      pingTarget: pingTarget.trim() || '1.1.1.1',
+      pingTarget: cleanTarget,
       updatedAt: now,
     };
     const nextTopology = this.buildTopologyTelemetry();
@@ -988,6 +995,7 @@ export class TrafficMonitorEngine {
     const prevInfer = this.serverConfig.inferDeviceNames;
     const prevStrip = this.serverConfig.stripLanDomain;
     const prevLanDnsEnabled = this.serverConfig.lanDnsEnabled;
+    const prevServiceDiscoveryEnabled = this.serverConfig.serviceDiscoveryEnabled;
     const prevVlansSig = JSON.stringify(this.serverConfig.vlans || []);
     const nextTablePrefs = cfg.tablePreferences
       ? sanitizeTablePreferences(cfg.tablePreferences, this.serverConfig.tablePreferences)
@@ -1027,6 +1035,7 @@ export class TrafficMonitorEngine {
       prevInfer !== this.serverConfig.inferDeviceNames ||
       prevStrip !== this.serverConfig.stripLanDomain ||
       prevLanDnsEnabled !== this.serverConfig.lanDnsEnabled ||
+      prevServiceDiscoveryEnabled !== this.serverConfig.serviceDiscoveryEnabled ||
       prevVlansSig !== JSON.stringify(nextVlans)
     ) {
       this.reapplyAliasesToLatestSnapshot();
@@ -1395,6 +1404,7 @@ export class TrafficMonitorEngine {
 
   private reapplyAliasesToLatestSnapshot(): void {
     const allowLanPtr = this.serverConfig.lanDnsEnabled !== false;
+    const allowServiceDiscovery = this.serverConfig.serviceDiscoveryEnabled !== false;
     const hostNameByIp = new Map<string, string>();
     const renamedHosts = this.latestSnapshot.hosts.map((h) => {
       const effectivePtr = allowLanPtr ? h.ptrHostname : undefined;
@@ -1404,10 +1414,14 @@ export class TrafficMonitorEngine {
         mac: h.mac,
         dhcpHostname: known?.dhcpHostname ?? (h.nameSource === 'dhcp' ? h.hostname : undefined),
         ptrHostname: effectivePtr,
-        serviceName: h.serviceName ?? known?.serviceName,
-        serviceProtocol: h.serviceProtocol ?? known?.serviceProtocol,
-        serviceModel: known?.serviceModel,
-        advertisedServices: h.advertisedServices ?? known?.advertisedServices,
+        serviceName: allowServiceDiscovery ? (h.serviceName ?? known?.serviceName) : undefined,
+        serviceProtocol: allowServiceDiscovery
+          ? (h.serviceProtocol ?? known?.serviceProtocol)
+          : undefined,
+        serviceModel: allowServiceDiscovery ? known?.serviceModel : undefined,
+        advertisedServices: allowServiceDiscovery
+          ? (h.advertisedServices ?? known?.advertisedServices)
+          : undefined,
         providedVendor: known?.providedVendor ?? (h.vendor.includes('Private MAC') ? undefined : h.vendor),
         deviceHint: h.deviceHint,
         aliases: this.deviceAliases,
@@ -1481,6 +1495,7 @@ export class TrafficMonitorEngine {
     serviceLookup?: ServiceLookupFn
   ): boolean {
     const allowLanPtr = this.serverConfig.lanDnsEnabled !== false;
+    const allowServiceDiscovery = this.serverConfig.serviceDiscoveryEnabled !== false;
     let changed = false;
     const hostNameByIp = new Map<string, string>();
 
@@ -1488,21 +1503,28 @@ export class TrafficMonitorEngine {
       const known = this.knownHostsCache.get(h.ip);
       const freshPtr = allowLanPtr ? lanRdnsLookup(h.ip) : null;
       const effectivePtr = allowLanPtr ? (freshPtr || h.ptrHostname) : undefined;
-      const freshSvc = serviceLookup ? serviceLookup(h.ip) : null;
-      const mergedServices = Array.from(
-        new Set([
-          ...(known?.advertisedServices || []),
-          ...(h.advertisedServices || []),
-          ...(freshSvc?.services || []),
-        ])
-      );
-      const effectiveServiceName = freshSvc?.name || known?.serviceName || h.serviceName;
-      const effectiveServiceProtocol =
-        (freshSvc?.name ? freshSvc.protocol : undefined) ||
-        known?.serviceProtocol ||
-        h.serviceProtocol ||
-        freshSvc?.protocol;
-      const effectiveServiceModel = freshSvc?.model || known?.serviceModel;
+      const freshSvc = allowServiceDiscovery && serviceLookup ? serviceLookup(h.ip) : null;
+      const mergedServices = allowServiceDiscovery
+        ? Array.from(
+            new Set([
+              ...(known?.advertisedServices || []),
+              ...(h.advertisedServices || []),
+              ...(freshSvc?.services || []),
+            ])
+          )
+        : [];
+      const effectiveServiceName = allowServiceDiscovery
+        ? (freshSvc?.name || known?.serviceName || h.serviceName)
+        : undefined;
+      const effectiveServiceProtocol = allowServiceDiscovery
+        ? (freshSvc?.name ? freshSvc.protocol : undefined) ||
+          known?.serviceProtocol ||
+          h.serviceProtocol ||
+          freshSvc?.protocol
+        : undefined;
+      const effectiveServiceModel = allowServiceDiscovery
+        ? (freshSvc?.model || known?.serviceModel)
+        : undefined;
 
       const identity = resolveHostIdentity({
         ip: h.ip,
@@ -1844,24 +1866,34 @@ export class TrafficMonitorEngine {
       }
     }
     if (snapshot.wan && typeof snapshot.wan === 'object') {
+      const incomingWanIp = snapshot.wan.ip?.trim();
+      const incomingPingTarget = snapshot.wan.pingTarget?.trim();
+      const incomingMatchesWanIp =
+        Boolean(incomingWanIp) && (!incomingPingTarget || incomingPingTarget === incomingWanIp);
       const incomingPingMs =
+        incomingMatchesWanIp &&
         typeof snapshot.wan.pingMs === 'number' &&
         Number.isFinite(snapshot.wan.pingMs) &&
         snapshot.wan.pingMs >= 0
-          ? Number(snapshot.wan.pingMs.toFixed(1))
+          ? Math.round(snapshot.wan.pingMs)
           : undefined;
+      const carryPrevPing =
+        Boolean(incomingWanIp) &&
+        this.wanDetails?.pingMs !== undefined &&
+        this.wanDetails.pingTarget === incomingWanIp;
+      const { pingMs: _droppedPingMs, pingTarget: _droppedPingTarget, ...wanBase } = snapshot.wan;
       this.wanDetails = {
-        ...snapshot.wan,
+        ...wanBase,
         iface: snapshot.wan.iface || snapshot.iface?.iface || this.probeStatus.iface,
         dns: Array.isArray(snapshot.wan.dns) ? snapshot.wan.dns.filter(Boolean) : [],
-        ...(incomingPingMs !== undefined
+        ...(incomingPingMs !== undefined && incomingWanIp
           ? {
               pingMs: incomingPingMs,
-              pingTarget: snapshot.wan.pingTarget || this.wanDetails?.pingTarget || '1.1.1.1',
+              pingTarget: incomingWanIp,
             }
-          : this.wanDetails?.pingMs !== undefined
+          : carryPrevPing && this.wanDetails
             ? {
-                pingMs: this.wanDetails.pingMs,
+                pingMs: Math.round(this.wanDetails.pingMs!),
                 pingTarget: this.wanDetails.pingTarget,
               }
             : {}),
@@ -2294,6 +2326,28 @@ export class TrafficMonitorEngine {
     };
 
     const allSatellites = this.buildTopologyTelemetry().satellites;
+    const satelliteByIp = new Map<string, SatelliteTelemetry>();
+    const satelliteByMac = new Map<string, SatelliteTelemetry>();
+    for (const sat of allSatellites) {
+      if (sat.host && this.isLanClientIp(sat.host)) {
+        satelliteByIp.set(sat.host, sat);
+      }
+    }
+    for (const info of this.routerSatelliteInfo) {
+      const matchedSat =
+        (info.ip ? satelliteByIp.get(info.ip) : undefined) ||
+        allSatellites.find((s) => info.ip && s.host === info.ip) ||
+        allSatellites.find(
+          (s) => info.name && s.name.trim().toLowerCase() === info.name.trim().toLowerCase()
+        );
+      if (matchedSat && info.mac) {
+        const normSatMac = normalizeMac(info.mac);
+        if (normSatMac && normSatMac !== '00:00:00:00:00:00') {
+          satelliteByMac.set(normSatMac, matchedSat);
+        }
+      }
+    }
+
     for (const rc of this.routerClients) {
       registerClientLink(rc, 'Main AP', false);
     }
@@ -2350,6 +2404,38 @@ export class TrafficMonitorEngine {
           mac: normMac,
           lastSeen: now,
         });
+      }
+    }
+    for (const sat of allSatellites) {
+      if (sat.host && this.isLanClientIp(sat.host)) {
+        const satInfo = this.routerSatelliteInfo.find((entry) => entry.ip === sat.host);
+        const satMac = satInfo?.mac ? normalizeMac(satInfo.mac) : '00:00:00:00:00:00';
+        const existingSatHost = this.knownHostsCache.get(sat.host);
+        if (!existingSatHost) {
+          this.knownHostsCache.set(sat.host, {
+            ip: sat.host,
+            mac: satMac,
+            dhcpHostname: sat.name,
+            providedVendor: sat.model ? `Netgear Orbi (${sat.model})` : 'Netgear Orbi Satellite',
+            lastSeen: now,
+          });
+        } else {
+          existingSatHost.lastSeen = now;
+          if (!existingSatHost.dhcpHostname && sat.name) {
+            existingSatHost.dhcpHostname = sat.name;
+          }
+          if (
+            (!existingSatHost.mac || existingSatHost.mac === '00:00:00:00:00:00') &&
+            satMac !== '00:00:00:00:00:00'
+          ) {
+            existingSatHost.mac = satMac;
+          }
+          if (!existingSatHost.providedVendor) {
+            existingSatHost.providedVendor = sat.model
+              ? `Netgear Orbi (${sat.model})`
+              : 'Netgear Orbi Satellite';
+          }
+        }
       }
     }
 
@@ -2549,6 +2635,7 @@ export class TrafficMonitorEngine {
     const resolvedNameByIp = new Map<string, string>();
     let randomizedMacCount = 0;
 
+    const allowServiceDiscovery = this.serverConfig.serviceDiscoveryEnabled !== false;
     const hosts: HostSummary[] = Array.from(hostMap.values())
       .map(
         ({
@@ -2563,31 +2650,59 @@ export class TrafficMonitorEngine {
           observedFlows,
           ...rest
         }) => {
+          const normMac = normalizeMac(rest.mac);
+          const satMatch =
+            satelliteByIp.get(rest.ip) ||
+            (normMac && normMac !== '00:00:00:00:00:00' ? satelliteByMac.get(normMac) : undefined);
+          const routerLan = !satMatch ? this.routerLanIdentityByIp.get(rest.ip) : undefined;
+
           const ptrHostname = lanRdnsLookup ? lanRdnsLookup(rest.ip) : null;
-          const serverSvc = serviceLookup ? serviceLookup(rest.ip) : null;
-          const mergedServices = Array.from(
-            new Set([
-              ...(probeAdvertisedServices || []),
-              ...(serverSvc?.services || []),
-            ])
-          ).slice(0, 8);
-          const effectiveServiceName = serverSvc?.name || probeServiceName;
-          const effectiveServiceProtocol =
-            (serverSvc?.name ? serverSvc.protocol : undefined) ||
-            probeServiceProtocol ||
-            serverSvc?.protocol;
-          const effectiveServiceModel = serverSvc?.model || probeServiceModel;
+          const serverSvc = allowServiceDiscovery && serviceLookup ? serviceLookup(rest.ip) : null;
+          const mergedServices = allowServiceDiscovery
+            ? Array.from(
+                new Set([
+                  ...(probeAdvertisedServices || []),
+                  ...(serverSvc?.services || []),
+                ])
+              ).slice(0, 8)
+            : [];
+          const effectiveServiceName = allowServiceDiscovery
+            ? (serverSvc?.name || probeServiceName)
+            : undefined;
+          const effectiveServiceProtocol = allowServiceDiscovery
+            ? (serverSvc?.name ? serverSvc.protocol : undefined) ||
+              probeServiceProtocol ||
+              serverSvc?.protocol
+            : undefined;
+          const effectiveServiceModel = allowServiceDiscovery
+            ? (serverSvc?.model || probeServiceModel)
+            : undefined;
           const deviceHint = fingerprintDeviceHint(observedFlows);
+
+          const effectiveDhcpHostname =
+            dhcpHostname ||
+            (satMatch?.name ? satMatch.name : undefined) ||
+            (routerLan && this.probeStatus.hostname ? this.probeStatus.hostname : undefined);
+          const effectiveProvidedVendor =
+            providedVendor ||
+            (satMatch
+              ? satMatch.model
+                ? `Netgear Orbi (${satMatch.model})`
+                : 'Netgear Orbi Satellite'
+              : routerLan
+                ? 'Orbi Main Router'
+                : undefined);
+
           const identity = resolveHostIdentity({
             ip: rest.ip,
             mac: rest.mac,
-            dhcpHostname,
+            dhcpHostname: effectiveDhcpHostname,
             ptrHostname,
             serviceName: effectiveServiceName,
             serviceProtocol: effectiveServiceProtocol,
             serviceModel: effectiveServiceModel,
             advertisedServices: mergedServices.length > 0 ? mergedServices : undefined,
-            providedVendor,
+            providedVendor: effectiveProvidedVendor,
             deviceHint,
             aliases: this.deviceAliases,
             stripDomain: this.serverConfig.stripLanDomain,
@@ -2622,11 +2737,86 @@ export class TrafficMonitorEngine {
             stableTopServices = cachedSvc.services;
           }
 
-          const normMac = normalizeMac(rest.mac);
           const clientLinkMeta =
             (normMac && normMac !== '00:00:00:00:00:00' ? clientLinkByMac.get(normMac) : undefined) ||
             clientLinkByIp.get(rest.ip);
           const clientLink = clientLinkMeta?.link;
+
+          if (satMatch) {
+            const satIsWifi = satMatch.backhaulType === 'wifi';
+            const satWifiBand = satIsWifi
+              ? extractWifiBand(satMatch.backhaulIface) || '5 GHz'
+              : undefined;
+            const satSpeed = satMatch.backhaulSpeedMbps > 0 ? satMatch.backhaulSpeedMbps : undefined;
+            const routerPortHint =
+              !satIsWifi &&
+              clientLink?.connectionType === 'ethernet' &&
+              /^LAN\s*\d+/i.test(clientLink.portOrRadio || '')
+                ? clientLink.portOrRadio
+                : undefined;
+
+            return {
+              ...rest,
+              hostname: identity.hostname,
+              vendor:
+                identity.vendor === 'LAN Device'
+                  ? satMatch.model
+                    ? `Netgear Orbi (${satMatch.model})`
+                    : 'Netgear Orbi Satellite'
+                  : identity.vendor,
+              nameSource: identity.nameSource,
+              isRandomizedMac: identity.isRandomizedMac,
+              ptrHostname: identity.ptrHostname,
+              serviceName: identity.serviceName,
+              serviceProtocol: identity.serviceProtocol,
+              advertisedServices: identity.advertisedServices,
+              deviceHint: identity.deviceHint,
+              aliasKey: identity.aliasKey,
+              aliasMatchBy: identity.aliasMatchBy,
+              topApps: sortedApps,
+              topServices: stableTopServices,
+              connectionType: satMatch.backhaulType,
+              linkRadioOrPort: satIsWifi
+                ? satWifiBand
+                : routerPortHint || 'Wired Backhaul',
+              wifiBand: satWifiBand,
+              apName: 'Main Router',
+              wifiRxMbps: satIsWifi ? (clientLink?.wifiRxMbps || satSpeed) : undefined,
+              wifiTxMbps: satIsWifi ? (clientLink?.wifiTxMbps || satSpeed) : undefined,
+              wifiSignalDbm: satIsWifi
+                ? (satMatch.backhaulSignalDbm ?? clientLink?.signalDbm)
+                : undefined,
+              deviceRole: 'satellite' as const,
+              backhaulType: satMatch.backhaulType,
+              backhaulSpeedMbps: satSpeed,
+              backhaulSignalDbm: satMatch.backhaulSignalDbm,
+              meshModel: satMatch.model,
+            };
+          }
+
+          if (routerLan) {
+            return {
+              ...rest,
+              hostname: identity.hostname,
+              vendor: identity.vendor === 'LAN Device' ? 'Orbi Main Router' : identity.vendor,
+              nameSource: identity.nameSource,
+              isRandomizedMac: identity.isRandomizedMac,
+              ptrHostname: identity.ptrHostname,
+              serviceName: identity.serviceName,
+              serviceProtocol: identity.serviceProtocol,
+              advertisedServices: identity.advertisedServices,
+              deviceHint: identity.deviceHint,
+              aliasKey: identity.aliasKey,
+              aliasMatchBy: identity.aliasMatchBy,
+              topApps: sortedApps,
+              topServices: stableTopServices,
+              connectionType: 'ethernet' as const,
+              linkRadioOrPort: routerLan.iface || 'br0',
+              apName: 'Gateway',
+              deviceRole: 'router' as const,
+            };
+          }
+
           const isWifi = clientLink?.connectionType === 'wifi';
           const isEthernet = clientLink?.connectionType === 'ethernet';
           const connectionType: 'wifi' | 'ethernet' | 'unknown' = isWifi

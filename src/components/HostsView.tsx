@@ -9,7 +9,9 @@ import {
   Columns3,
   HelpCircle,
   Pencil,
+  Radio,
   RotateCcw,
+  Router,
   Search,
   ShieldAlert,
   Wifi,
@@ -30,7 +32,7 @@ import {
   hasTangibleTraffic,
 } from '../lib/formatters';
 import { DEFAULT_DEVICES_TABLE_PREFS } from '../lib/tablePreferences';
-import { formatWifiRatesLabel } from '../lib/topology';
+import { formatLinkSpeed, formatWifiRatesLabel } from '../lib/topology';
 import { TechTerm } from './TechTerm';
 
 interface HostsViewProps {
@@ -226,14 +228,24 @@ export function HostsView({
 
       if (!q) return true;
       const advServices = (h.advertisedServices || []).join(' ');
+      const roleHint =
+        h.deviceRole === 'satellite'
+          ? `orbi satellite mesh backhaul ${h.backhaulType || ''} ${h.meshModel || ''}`
+          : h.deviceRole === 'router'
+            ? 'orbi main router gateway'
+            : '';
       const connHint =
-        h.connectionType === 'wifi'
-          ? `wifi wi-fi ${h.wifiBand || ''} ${h.apName || 'main ap'}`
-          : h.connectionType === 'ethernet'
-            ? `ethernet wired ${h.linkRadioOrPort || ''} ${h.apName || 'main ap'}`
-            : 'unknown untraced';
+        h.deviceRole === 'satellite'
+          ? `${h.backhaulType === 'wifi' ? 'wifi wi-fi' : 'ethernet wired'} backhaul satellite main router`
+          : h.deviceRole === 'router'
+            ? `main router gateway ${h.linkRadioOrPort || ''}`
+            : h.connectionType === 'wifi'
+              ? `wifi wi-fi ${h.wifiBand || ''} ${h.apName || 'main ap'}`
+              : h.connectionType === 'ethernet'
+                ? `ethernet wired ${h.linkRadioOrPort || ''} ${h.apName || 'main ap'}`
+                : 'unknown untraced';
       const vlanHint = `${h.vlanName || ''} ${h.vlanCidr || ''}`;
-      const haystack = `${h.hostname} ${h.ip} ${h.mac} ${h.vendor} ${advServices} ${h.serviceProtocol || ''} ${connHint} ${vlanHint} ${h.ptrHostname || ''}`.toLowerCase();
+      const haystack = `${h.hostname} ${h.ip} ${h.mac} ${h.vendor} ${roleHint} ${advServices} ${h.serviceProtocol || ''} ${connHint} ${vlanHint} ${h.ptrHostname || ''}`.toLowerCase();
       return haystack.includes(q);
     });
 
@@ -698,10 +710,28 @@ export function HostsView({
                           </div>
                         ) : (
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1 min-w-0 leading-4">
+                            <div className="flex items-center gap-1.5 min-w-0 leading-4">
                               <span className="font-medium truncate" title={host.hostname}>
                                 {host.hostname}
                               </span>
+                              {host.deviceRole === 'satellite' && (
+                                <span
+                                  data-testid={`host-role-satellite-${host.ip}`}
+                                  className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0 leading-4 rounded bg-sky-500/15 text-sky-500 shrink-0"
+                                >
+                                  <Radio className="h-2.5 w-2.5" aria-hidden="true" />
+                                  Satellite
+                                </span>
+                              )}
+                              {host.deviceRole === 'router' && (
+                                <span
+                                  data-testid={`host-role-router-${host.ip}`}
+                                  className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0 leading-4 rounded bg-indigo-500/15 text-indigo-400 shrink-0"
+                                >
+                                  <Router className="h-2.5 w-2.5" aria-hidden="true" />
+                                  Router
+                                </span>
+                              )}
                               <button
                                 type="button"
                                 data-testid={`rename-host-${host.ip}`}
@@ -776,7 +806,68 @@ export function HostsView({
                           data-testid={`host-connection-${host.ip}`}
                           className="py-1.5 px-3 align-middle whitespace-nowrap"
                         >
-                          {host.connectionType === 'wifi' ? (
+                          {host.deviceRole === 'satellite' ? (
+                            <div>
+                              <div className="inline-flex items-center gap-1.5 text-xs leading-4 app-text-secondary">
+                                {host.backhaulType === 'wifi' ? (
+                                  <Wifi
+                                    className="h-3.5 w-3.5 text-sky-500 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Cable
+                                    className="h-3.5 w-3.5 text-emerald-500 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span>
+                                  {host.backhaulType === 'wifi'
+                                    ? 'Wi-Fi Backhaul'
+                                    : 'Wired Backhaul'}
+                                </span>
+                                {host.backhaulSpeedMbps && host.backhaulSpeedMbps > 0 && (
+                                  <span className="font-mono text-[11px] app-text-muted tabular-nums">
+                                    {formatLinkSpeed(
+                                      host.backhaulSpeedMbps,
+                                      host.backhaulType === 'wifi' ? 'wifi' : 'ethernet',
+                                      true
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] app-text-muted pl-5 leading-4">
+                                {[
+                                  host.backhaulType === 'wifi'
+                                    ? host.wifiBand || '5 GHz'
+                                    : host.linkRadioOrPort &&
+                                        host.linkRadioOrPort !== 'Wired Backhaul'
+                                      ? host.linkRadioOrPort
+                                      : undefined,
+                                  host.backhaulSignalDbm !== undefined
+                                    ? `${host.backhaulSignalDbm} dBm`
+                                    : undefined,
+                                  'Main Router',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            </div>
+                          ) : host.deviceRole === 'router' ? (
+                            <div>
+                              <div className="inline-flex items-center gap-1.5 text-xs leading-4 app-text-secondary">
+                                <Router
+                                  className="h-3.5 w-3.5 text-indigo-400 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>Main Router</span>
+                              </div>
+                              <div className="text-[11px] app-text-muted pl-5 leading-4">
+                                {['Gateway', host.linkRadioOrPort || 'LAN']
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            </div>
+                          ) : host.connectionType === 'wifi' ? (
                             <div>
                               <div className="inline-flex items-center gap-1.5 font-mono text-[11px] leading-4 font-medium tabular-nums">
                                 <Wifi className="h-3.5 w-3.5 text-sky-500 shrink-0" aria-hidden="true" />

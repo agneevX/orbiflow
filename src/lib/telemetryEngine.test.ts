@@ -960,11 +960,17 @@ test('TrafficMonitorEngine excludes public WAN IPs and WAN-interface ARP entries
     flows: [],
   });
 
-  // Only genuine private LAN host remains in dashboard.hosts
+  // Only genuine private LAN host + recognized Orbi satellite remain in dashboard.hosts (public/WAN IPs excluded)
   assert.deepEqual(
-    dashboard.hosts.map((h) => h.ip),
-    ['192.168.1.25']
+    dashboard.hosts.map((h) => h.ip).sort(),
+    ['192.168.1.2', '192.168.1.25']
   );
+  const satHost = dashboard.hosts.find((h) => h.ip === '192.168.1.2');
+  assert.equal(satHost?.deviceRole, 'satellite');
+  assert.equal(satHost?.connectionType, 'ethernet');
+  assert.equal(satHost?.backhaulType, 'ethernet');
+  assert.equal(satHost?.backhaulSpeedMbps, 1000);
+  assert.equal(satHost?.apName, 'Main Router');
 
   // Router WAN details and /usr/sbin/satelliteinfo satellites appear in topology
   assert.equal(dashboard.topology?.wan?.ip, '73.162.48.214');
@@ -1806,10 +1812,11 @@ test('TrafficMonitorEngine never assigns destination ARP MAC (e.g. Raspberry Pi)
   assert.equal(routerHost2?.mac, routerMac, '10.0.0.1 should adopt its own br0 router MAC when reported');
 });
 
-test('TrafficMonitorEngine surfaces WAN pingMs from server fallback and prefers probe-reported pingMs', () => {
+test('TrafficMonitorEngine measures WAN ping against WAN IP with 0-decimal rounding and ignores internet targets', () => {
   const engine = new TrafficMonitorEngine();
   const now = Date.now();
 
+  // Older probe reporting an internet ping target (1.1.1.1) should be ignored
   engine.ingest({
     probeId: 'orbi-rbr50',
     timestamp: now,
@@ -1825,15 +1832,13 @@ test('TrafficMonitorEngine surfaces WAN pingMs from server fallback and prefers 
       linkSpeedMbps: 1000,
       duplex: 'full',
       state: 'up',
+      pingMs: 14.6,
+      pingTarget: '1.1.1.1',
     },
   });
+  assert.equal(engine.getSnapshot().topology?.wan?.pingMs, undefined);
 
-  // Server fallback populates wan.pingMs when probe doesn't report it yet
-  engine.setServerWanPing(14.6, '1.1.1.1', now);
-  assert.equal(engine.getSnapshot().topology?.wan?.pingMs, 14.6);
-  assert.equal(engine.getSnapshot().topology?.wan?.pingTarget, '1.1.1.1');
-
-  // Probe-reported wan.pingMs takes precedence over server fallback
+  // Probe ping targeting the WAN IP is accepted and rounded to 0 decimal places
   const r2 = engine.ingest({
     probeId: 'orbi-rbr50',
     timestamp: now + 3_000,
@@ -1849,11 +1854,17 @@ test('TrafficMonitorEngine surfaces WAN pingMs from server fallback and prefers 
       linkSpeedMbps: 1000,
       duplex: 'full',
       state: 'up',
-      pingMs: 9.2,
-      pingTarget: '1.1.1.1',
+      pingMs: 2.4,
+      pingTarget: '73.162.48.214',
     },
   });
-  assert.equal(r2.dashboard.topology?.wan?.pingMs, 9.2);
+  assert.equal(r2.dashboard.topology?.wan?.pingMs, 2);
+  assert.equal(r2.dashboard.topology?.wan?.pingTarget, '73.162.48.214');
+
+  // Server ICMP ping to the WAN IP is rounded to 0 decimal places and takes precedence over router loopback ping
+  engine.setServerWanPing(3.6, '73.162.48.214', now + 4_000);
+  assert.equal(engine.getSnapshot().topology?.wan?.pingMs, 4);
+  assert.equal(engine.getSnapshot().topology?.wan?.pingTarget, '73.162.48.214');
 });
 
 test('TrafficMonitorEngine mergeFromStorage copies disk history/rollups/flowHistory into memory without overwriting newer RAM samples', () => {
@@ -1916,6 +1927,96 @@ test('TrafficMonitorEngine mergeFromStorage copies disk history/rollups/flowHist
   assert.ok(after.flowHistory.some((s) => s.timestamp === now - 60_000));
   assert.equal(after.peakRxBps, 9_500_000);
   assert.equal(after.peakTxBps, 2_200_000);
+});
+
+test('TrafficMonitorEngine tags Orbi satellites and main router in Devices and toggles local service discovery live', () => {
+  const engine = new TrafficMonitorEngine();
+  const t0 = 1_795_000_000_000;
+  const serviceMap = new Map<string, { name: string; protocol: string; services: string[] }>([
+    [
+      '192.168.1.77',
+      { name: 'Living Room Sonos', protocol: 'UPnP', services: ['UPnP'] },
+    ],
+  ]);
+  const serviceLookup = (ip: string) => serviceMap.get(ip) ?? null;
+
+  const { dashboard } = engine.ingest(
+    {
+      probeId: 'orbi-rbr50',
+      timestamp: t0,
+      source: 'live',
+      iface: { iface: 'eth0', rxBytes: 1_000_000, txBytes: 500_000 },
+      subnets: [
+        { cidr: '192.168.1.0/24', iface: 'br0', routerIp: '192.168.1.1', routerMac: 'aa:bb:cc:00:00:01' },
+      ],
+      satelliteInfo: [
+        {
+          mac: 'aa:bb:cc:00:00:02',
+          ip: '192.168.1.2',
+          name: 'Living Room Satellite',
+          model: 'RBS50',
+          backhaulType: 'ethernet',
+          backhaulStatus: 'Good',
+          backhaulSpeedMbps: 1000,
+        },
+        {
+          mac: 'aa:bb:cc:00:00:03',
+          ip: '192.168.1.3',
+          name: 'Upstairs Satellite',
+          model: 'RBS50',
+          backhaulType: 'wifi',
+          backhaulStatus: 'Good',
+          backhaulSpeedMbps: 866,
+          signalDbm: -56,
+        },
+      ],
+      arp: [
+        { ip: '192.168.1.1', mac: 'aa:bb:cc:00:00:01', device: 'br0', hostname: 'orbi-router' },
+        { ip: '192.168.1.2', mac: 'aa:bb:cc:00:00:02', device: 'br0' },
+        { ip: '192.168.1.3', mac: 'aa:bb:cc:00:00:03', device: 'br0' },
+        { ip: '192.168.1.77', mac: 'aa:bb:cc:00:00:77', device: 'br0' },
+      ],
+      flows: [],
+    },
+    undefined,
+    undefined,
+    serviceLookup
+  );
+
+  const routerHost = dashboard.hosts.find((h) => h.ip === '192.168.1.1');
+  assert.equal(routerHost?.deviceRole, 'router');
+  assert.equal(routerHost?.connectionType, 'ethernet');
+  assert.equal(routerHost?.apName, 'Gateway');
+
+  const wiredSat = dashboard.hosts.find((h) => h.ip === '192.168.1.2');
+  assert.equal(wiredSat?.deviceRole, 'satellite');
+  assert.equal(wiredSat?.hostname, 'Living Room Satellite');
+  assert.equal(wiredSat?.connectionType, 'ethernet');
+  assert.equal(wiredSat?.backhaulType, 'ethernet');
+  assert.equal(wiredSat?.backhaulSpeedMbps, 1000);
+  assert.equal(wiredSat?.meshModel, 'RBS50');
+
+  const wifiSat = dashboard.hosts.find((h) => h.ip === '192.168.1.3');
+  assert.equal(wifiSat?.deviceRole, 'satellite');
+  assert.equal(wifiSat?.hostname, 'Upstairs Satellite');
+  assert.equal(wifiSat?.connectionType, 'wifi');
+  assert.equal(wifiSat?.backhaulType, 'wifi');
+  assert.equal(wifiSat?.backhaulSpeedMbps, 866);
+  assert.equal(wifiSat?.backhaulSignalDbm, -56);
+
+  const speaker = dashboard.hosts.find((h) => h.ip === '192.168.1.77');
+  assert.equal(speaker?.hostname, 'Living Room Sonos');
+  assert.equal(speaker?.nameSource, 'service');
+
+  // Disabling serviceDiscoveryEnabled immediately removes service-discovered names from latest snapshot
+  engine.updateServerConfig({ serviceDiscoveryEnabled: false, serviceDiscoveryIntervalSec: 300 });
+  const disabledSnap = engine.getSnapshot();
+  assert.equal(disabledSnap.serverConfig.serviceDiscoveryEnabled, false);
+  assert.equal(disabledSnap.serverConfig.serviceDiscoveryIntervalSec, 300);
+  const speakerDisabled = disabledSnap.hosts.find((h) => h.ip === '192.168.1.77');
+  assert.equal(speakerDisabled?.hostname, '192.168.1.77');
+  assert.equal(speakerDisabled?.nameSource, 'ip');
+  assert.equal(speakerDisabled?.serviceProtocol, undefined);
 });
 
 

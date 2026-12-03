@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { List, Waypoints } from 'lucide-react';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { OverviewView } from './components/OverviewView';
@@ -707,38 +706,17 @@ export default function App() {
     [snapshot?.serverConfig.featureVisibility]
   );
 
-  const devicesPageEnabled = featureVisibility.devices || featureVisibility.trafficMap;
-
   useEffect(() => {
     const tabDisabled =
       (activeTab === 'flows' && !featureVisibility.connections) ||
-      (activeTab === 'hosts' && !devicesPageEnabled) ||
+      (activeTab === 'hosts' && !featureVisibility.devices) ||
+      (activeTab === 'map' && !featureVisibility.trafficMap) ||
       (activeTab === 'alerts' && !featureVisibility.alerts) ||
       (activeTab === 'setup' && !featureVisibility.agent);
     if (tabDisabled) {
       navigate('overview', 'list', '', true);
     }
-  }, [activeTab, featureVisibility, devicesPageEnabled]);
-
-  useEffect(() => {
-    if (devicesSubTab === 'list' && !featureVisibility.devices && featureVisibility.trafficMap) {
-      if (activeTab === 'hosts') {
-        navigate('hosts', 'map', '', true);
-      } else {
-        setDevicesSubTab('map');
-      }
-    } else if (
-      devicesSubTab === 'map' &&
-      !featureVisibility.trafficMap &&
-      featureVisibility.devices
-    ) {
-      if (activeTab === 'hosts') {
-        navigate('hosts', 'list', '', true);
-      } else {
-        setDevicesSubTab('list');
-      }
-    }
-  }, [activeTab, devicesSubTab, featureVisibility.devices, featureVisibility.trafficMap]);
+  }, [activeTab, featureVisibility]);
 
   const handleFilterConnections = (query: string) => {
     if (!featureVisibility.connections) return;
@@ -857,15 +835,7 @@ export default function App() {
     <div className="min-h-screen app-canvas flex">
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={(tab) => {
-          const nextSub =
-            tab === 'hosts'
-              ? !featureVisibility.devices && featureVisibility.trafficMap
-                ? 'map'
-                : devicesSubTab
-              : 'list';
-          navigate(tab, nextSub, '');
-        }}
+        onSelectTab={(tab) => navigate(tab, 'list', '')}
         probe={snapshot.probe}
         unackAlerts={unackAlerts}
         themeMode={themeMode}
@@ -919,8 +889,11 @@ export default function App() {
                 navigate('flows', 'list', '');
               }}
               onOpenHosts={() => {
-                if (!devicesPageEnabled) return;
-                navigate('hosts', featureVisibility.devices ? 'list' : 'map', '');
+                if (featureVisibility.devices) {
+                  navigate('hosts', 'list', '');
+                } else if (featureVisibility.trafficMap) {
+                  navigate('map', 'list', '');
+                }
               }}
             />
           )}
@@ -943,79 +916,35 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'hosts' && devicesPageEnabled && (
-            <div className="space-y-4">
-              {featureVisibility.devices && featureVisibility.trafficMap && (
-                <div
-                  role="tablist"
-                  aria-label="Devices view mode"
-                  data-testid="devices-subtabs"
-                  className="inline-flex items-center p-1 rounded-xl border app-border app-input gap-1"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    data-testid="devices-tab-list"
-                    aria-selected={devicesSubTab === 'list'}
-                    onClick={() => navigate('hosts', 'list', '')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                      devicesSubTab === 'list'
-                        ? 'app-surface font-semibold shadow-sm'
-                        : 'app-text-muted hover:opacity-85'
-                    }`}
-                  >
-                    <List className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Device List</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    data-testid="devices-tab-map"
-                    aria-selected={devicesSubTab === 'map'}
-                    onClick={() => navigate('hosts', 'map', '')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                      devicesSubTab === 'map'
-                        ? 'app-surface font-semibold shadow-sm'
-                        : 'app-text-muted hover:opacity-85'
-                    }`}
-                  >
-                    <Waypoints className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Network Map</span>
-                  </button>
-                </div>
-              )}
+          {activeTab === 'hosts' && featureVisibility.devices && (
+            <HostsView
+              hosts={snapshot.hosts}
+              detectedSubnets={snapshot.detectedSubnets || []}
+              unit={unit}
+              theme={activeTheme}
+              prefs={
+                snapshot.serverConfig.tablePreferences?.devices ||
+                DEFAULT_TABLE_PREFERENCES.devices
+              }
+              onUpdatePrefs={handleUpdateDevicesPrefs}
+              onInspectHostFlows={handleSelectHost}
+              onSaveAlias={handleSaveDeviceAlias}
+              onDeleteAlias={handleDeleteDeviceAlias}
+            />
+          )}
 
-              {devicesSubTab === 'list' && featureVisibility.devices && (
-                <HostsView
-                  hosts={snapshot.hosts}
-                  detectedSubnets={snapshot.detectedSubnets || []}
-                  unit={unit}
-                  theme={activeTheme}
-                  prefs={
-                    snapshot.serverConfig.tablePreferences?.devices ||
-                    DEFAULT_TABLE_PREFERENCES.devices
-                  }
-                  onUpdatePrefs={handleUpdateDevicesPrefs}
-                  onInspectHostFlows={handleSelectHost}
-                  onSaveAlias={handleSaveDeviceAlias}
-                  onDeleteAlias={handleDeleteDeviceAlias}
-                />
-              )}
-
-              {devicesSubTab === 'map' && featureVisibility.trafficMap && (
-                <TrafficMapView
-                  snapshot={snapshot}
-                  unit={unit}
-                  theme={activeTheme}
-                  paused={paused}
-                  connectionsEnabled={featureVisibility.connections}
-                  onInspectHostFlows={handleSelectHost}
-                  onSaveSatellite={handleSaveSatellite}
-                  onDeleteSatellite={handleDeleteSatellite}
-                  onTestSatellite={handleTestSatellite}
-                />
-              )}
-            </div>
+          {activeTab === 'map' && featureVisibility.trafficMap && (
+            <TrafficMapView
+              snapshot={snapshot}
+              unit={unit}
+              theme={activeTheme}
+              paused={paused}
+              connectionsEnabled={featureVisibility.connections}
+              onInspectHostFlows={handleSelectHost}
+              onSaveSatellite={handleSaveSatellite}
+              onDeleteSatellite={handleDeleteSatellite}
+              onTestSatellite={handleTestSatellite}
+            />
           )}
 
           {activeTab === 'alerts' && featureVisibility.alerts && (

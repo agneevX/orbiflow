@@ -323,6 +323,11 @@ export interface HostSummary {
   wifiRxMbps?: number;
   wifiTxMbps?: number;
   wifiSignalDbm?: number;
+  deviceRole?: 'router' | 'satellite';
+  backhaulType?: 'ethernet' | 'wifi';
+  backhaulSpeedMbps?: number;
+  backhaulSignalDbm?: number;
+  meshModel?: string;
   vlanName?: string;
   vlanCidr?: string;
   vlanId?: number;
@@ -483,6 +488,8 @@ export interface ServerConfig {
   lanDnsServer: string;
   lanDnsTtlSec: number;
   stripLanDomain: boolean;
+  serviceDiscoveryEnabled: boolean;
+  serviceDiscoveryIntervalSec: number;
   inferDeviceNames: boolean;
   dhcpLeasesPath: string;
   ispName: string;
@@ -506,6 +513,7 @@ export interface ServerStats {
   lanDnsHits: number;
   lanDnsMisses: number;
   lanDnsResolved: number;
+  serviceDiscoveryCount?: number;
   randomizedMacCount: number;
 }
 

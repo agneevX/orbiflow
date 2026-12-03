@@ -12,6 +12,7 @@ export const TAB_DISPLAY_NAMES: Record<NavTab, string> = {
   overview: 'Home',
   flows: 'Connections',
   hosts: 'Devices',
+  map: 'Network Map',
   alerts: 'Alerts',
   setup: 'Agent',
   settings: 'Settings',
@@ -37,7 +38,7 @@ export function parseRouteFromLocation(pathname: string, search = ''): AppRouteS
     cleanPath === '/network-map' ||
     cleanPath === '/traffic-map'
   ) {
-    return { tab: 'hosts', devicesSubTab: 'map', query: '' };
+    return { tab: 'map', devicesSubTab: 'list', query: '' };
   }
   if (cleanPath === '/devices' || cleanPath === '/devices/list' || cleanPath === '/hosts') {
     return { tab: 'hosts', devicesSubTab: 'list', query: '' };
@@ -71,7 +72,9 @@ export function buildRouteUrl(
       return trimmed ? `/connections?q=${encodeURIComponent(trimmed)}` : '/connections';
     }
     case 'hosts':
-      return devicesSubTab === 'map' ? '/devices/network-map' : '/devices';
+      return devicesSubTab === 'map' ? '/network-map' : '/devices';
+    case 'map':
+      return '/network-map';
     case 'alerts':
       return '/alerts';
     case 'setup':
@@ -90,7 +93,7 @@ export function getDocumentTitle(
   tab: NavTab,
   devicesSubTab: DevicesSubTab = 'list'
 ): string {
-  if (tab === 'hosts' && devicesSubTab === 'map') {
+  if (tab === 'map' || (tab === 'hosts' && devicesSubTab === 'map')) {
     return 'Network Map - OrbiFlow';
   }
   const label = TAB_DISPLAY_NAMES[tab] || 'Home';

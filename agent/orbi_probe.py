@@ -808,10 +808,12 @@ def _decode_proc_route_hex_ip(hex_str):
         return ""
 
 
-def read_wan_ping(ping_bin, targets=("1.1.1.1", "8.8.8.8")):
-    if not ping_bin:
+def read_wan_ping(ping_bin, targets=()):
+    if not ping_bin or not targets:
         return None, None
     for target in targets:
+        if not target:
+            continue
         try:
             out = subprocess.check_output(
                 [ping_bin, "-c", "1", "-W", "2", target],
@@ -833,7 +835,7 @@ def read_wan_ping(ping_bin, targets=("1.1.1.1", "8.8.8.8")):
                 if num:
                     val = float(num)
                     if 0.0 <= val <= 10000.0:
-                        return round(val, 1), target
+                        return int(round(val)), target
         except Exception:
             continue
     return None, None
@@ -950,7 +952,7 @@ def read_wan_details(wan_iface, ip_bin, ifconfig_bin, nvram_bin, ping_bin=None):
         res["mtu"] = mtu
     if mac and mac.count(":") == 5:
         res["mac"] = mac
-    ping_ms, ping_target = read_wan_ping(ping_bin)
+    ping_ms, ping_target = read_wan_ping(ping_bin, (wan_ip,)) if wan_ip else (None, None)
     if ping_ms is not None:
         res["pingMs"] = ping_ms
         if ping_target:

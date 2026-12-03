@@ -365,7 +365,9 @@ export function TrafficMapView({
     const retained = retainedClientsRef.current;
 
     for (const host of snapshot.hosts) {
-      if (satIpSet.has(host.ip)) continue;
+      if (satIpSet.has(host.ip) || host.deviceRole === 'satellite' || host.deviceRole === 'router') {
+        continue;
+      }
       liveIps.add(host.ip);
 
       const m = normalizeMac(host.mac);
@@ -588,12 +590,7 @@ export function TrafficMapView({
     typeof wanDetails?.pingMs === 'number' && Number.isFinite(wanDetails.pingMs) && wanDetails.pingMs >= 0
       ? wanDetails.pingMs
       : undefined;
-  const formattedWanPing =
-    wanPingMs !== undefined
-      ? wanPingMs < 100
-        ? `${wanPingMs.toFixed(1)} ms`
-        : `${Math.round(wanPingMs)} ms`
-      : '— ms';
+  const formattedWanPing = wanPingMs !== undefined ? `${Math.round(wanPingMs)} ms` : '— ms';
   const wanPingToneClass =
     wanPingMs === undefined
       ? 'app-text-muted'
@@ -602,10 +599,6 @@ export function TrafficMapView({
         : wanPingMs < 100
           ? 'text-amber-500'
           : 'text-rose-500';
-  const routerLanPorts = useMemo(
-    () => topology.routerPorts.filter((p) => p.role !== 'wan'),
-    [topology.routerPorts]
-  );
   const ispLabel = snapshot.serverConfig.ispName?.trim() || 'Internet';
   const routerLabel = snapshot.probe.hostname || 'Orbi Router';
 
@@ -908,9 +901,6 @@ export function TrafficMapView({
                 <div className={`font-semibold ${wanPingToneClass}`}>
                   {formattedWanPing}
                 </div>
-                <div className="text-[10px] app-text-muted">
-                  {wanDetails?.pingTarget ? `Ping · ${wanDetails.pingTarget}` : 'WAN Ping'}
-                </div>
               </div>
             </div>
           </button>
@@ -918,7 +908,7 @@ export function TrafficMapView({
 
         {/* Vertical WAN Trunk Connector */}
         <div className="flex justify-center py-0.5" aria-hidden="true">
-          <div className="relative flex flex-col items-center h-9">
+          <div className="relative flex flex-col items-center h-7">
             <div
               className={`w-0.5 h-full ${
                 wanActive ? 'bg-sky-500/60' : 'bg-slate-400/35'
@@ -927,9 +917,6 @@ export function TrafficMapView({
             {wanActive && !paused && (
               <span className="absolute top-1/2 -translate-y-1/2 h-2 w-2 rounded-full bg-sky-400 animate-ping" />
             )}
-            <span className="absolute top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-md text-[10px] font-mono app-surface border app-border app-text-muted whitespace-nowrap">
-              WAN · {formatLinkSpeed(wanSpeed, 'ethernet', snapshot.probe.connected)}
-            </span>
           </div>
         </div>
 
@@ -990,8 +977,8 @@ export function TrafficMapView({
               </div>
             </div>
 
-            {/* 3 Physical LAN Ports on Orbi Router (WAN link speed is displayed once on the trunk above) */}
-            <PortStrip ports={routerLanPorts} expectedCount={3} />
+            {/* 4 Physical Ports on Orbi Router (1 WAN + 3 LAN) */}
+            <PortStrip ports={topology.routerPorts} expectedCount={4} isRouter />
           </div>
         </div>
 

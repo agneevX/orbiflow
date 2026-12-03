@@ -161,7 +161,20 @@ test('buildInitPayload strips unused fields and scopes heavy arrays to the activ
   assert.equal(flowsInit.payload.topology.routerPorts.length, 0);
   assert.equal(flowsInit.payload.clientLinks.length, 0);
 
-  // Hosts -> Map includes topology, omits flows
+  // Standalone Network Map tab includes topology & hosts, omits flows
+  const standaloneMapInit = buildInitPayload(full, revs, {
+    tab: 'map',
+    subTab: 'list',
+    visible: true,
+  });
+  assert.equal(standaloneMapInit.payload.flows.length, 0);
+  assert.equal(standaloneMapInit.payload.hosts.length, full.hosts.length);
+  assert.equal(
+    standaloneMapInit.payload.topology.routerPorts.length,
+    full.topology.routerPorts.length
+  );
+
+  // Legacy Hosts -> Map still includes topology, omits flows
   const mapInit = buildInitPayload(full, revs, {
     tab: 'hosts',
     subTab: 'map',

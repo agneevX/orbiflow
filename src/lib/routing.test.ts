@@ -13,9 +13,14 @@ test('parseRouteFromLocation parses top-level slugs, sub-tabs, and connection qu
     devicesSubTab: 'list',
     query: '',
   });
+  assert.deepEqual(parseRouteFromLocation('/network-map', ''), {
+    tab: 'map',
+    devicesSubTab: 'list',
+    query: '',
+  });
   assert.deepEqual(parseRouteFromLocation('/devices/network-map', ''), {
-    tab: 'hosts',
-    devicesSubTab: 'map',
+    tab: 'map',
+    devicesSubTab: 'list',
     query: '',
   });
   assert.deepEqual(parseRouteFromLocation('/connections', '?q=10.0.1.20'), {
@@ -49,7 +54,7 @@ test('parseRouteFromLocation parses top-level slugs, sub-tabs, and connection qu
 test('buildRouteUrl and getDocumentTitle produce clean slugs and browser titles', () => {
   assert.equal(buildRouteUrl('overview', 'list'), '/');
   assert.equal(buildRouteUrl('hosts', 'list'), '/devices');
-  assert.equal(buildRouteUrl('hosts', 'map'), '/devices/network-map');
+  assert.equal(buildRouteUrl('map', 'list'), '/network-map');
   assert.equal(buildRouteUrl('flows', 'list', '192.168.1.10'), '/connections?q=192.168.1.10');
   assert.equal(buildRouteUrl('setup', 'list'), '/agent');
   assert.equal(buildRouteUrl('settings', 'list'), '/settings');
@@ -57,7 +62,7 @@ test('buildRouteUrl and getDocumentTitle produce clean slugs and browser titles'
   assert.equal(getDocumentTitle('overview', 'list'), 'Home - OrbiFlow');
   assert.equal(getDocumentTitle('flows', 'list'), 'Connections - OrbiFlow');
   assert.equal(getDocumentTitle('hosts', 'list'), 'Devices - OrbiFlow');
-  assert.equal(getDocumentTitle('hosts', 'map'), 'Network Map - OrbiFlow');
+  assert.equal(getDocumentTitle('map', 'list'), 'Network Map - OrbiFlow');
   assert.equal(getDocumentTitle('alerts', 'list'), 'Alerts - OrbiFlow');
   assert.equal(getDocumentTitle('setup', 'list'), 'Agent - OrbiFlow');
   assert.equal(getDocumentTitle('settings', 'list'), 'Settings - OrbiFlow');

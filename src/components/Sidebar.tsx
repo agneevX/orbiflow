@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   Bell,
   ChevronDown,
   Cpu,
@@ -6,7 +7,6 @@ import {
   Globe,
   HardDrive,
   Home,
-  Layers,
   Monitor,
   Moon,
   Network,
@@ -17,6 +17,7 @@ import {
   Sliders,
   Sun,
   Terminal,
+  Waypoints,
   X,
 } from 'lucide-react';
 import type { FeatureVisibility, ProbeStatus } from '../types/telemetry';
@@ -33,7 +34,7 @@ import { DEFAULT_FEATURE_VISIBILITY } from '../lib/tablePreferences';
 import { formatDuration } from '../lib/formatters';
 import { TechTerm } from './TechTerm';
 
-export type NavTab = 'overview' | 'flows' | 'hosts' | 'alerts' | 'setup' | 'settings';
+export type NavTab = 'overview' | 'flows' | 'hosts' | 'map' | 'alerts' | 'setup' | 'settings';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -62,8 +63,9 @@ const NAV_ITEMS: Array<{
   featureKey?: keyof FeatureVisibility;
 }> = [
   { id: 'overview', label: 'Home', icon: Home },
-  { id: 'flows', label: 'Connections', icon: Layers, featureKey: 'connections' },
+  { id: 'flows', label: 'Connections', icon: ArrowLeftRight, featureKey: 'connections' },
   { id: 'hosts', label: 'Devices', icon: Network, featureKey: 'devices' },
+  { id: 'map', label: 'Network Map', icon: Waypoints, featureKey: 'trafficMap' },
   { id: 'alerts', label: 'Alerts', icon: Bell, featureKey: 'alerts' },
   { id: 'setup', label: 'Agent', icon: Terminal, featureKey: 'agent' },
   { id: 'settings', label: 'Settings', icon: Sliders },
@@ -94,12 +96,9 @@ export function Sidebar({
   onCloseMobile,
   featureVisibility = DEFAULT_FEATURE_VISIBILITY,
 }: SidebarProps) {
-  const visibleNavItems = NAV_ITEMS.filter((item) => {
-    if (item.id === 'hosts') {
-      return featureVisibility.devices || featureVisibility.trafficMap;
-    }
-    return !item.featureKey || featureVisibility[item.featureKey];
-  });
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) => !item.featureKey || featureVisibility[item.featureKey]
+  );
   const conntrackPct =
     probe.conntrackMax > 0
       ? Math.min(100, Math.round((probe.conntrackCount / probe.conntrackMax) * 100))
@@ -217,111 +216,114 @@ export function Sidebar({
             </button>
           );
         })}
+      </nav>
 
-        {/* Display Preferences (expanded mode only): Appearance Mode + Theme Palette + Speed Unit */}
-        {!isCollapsed && (
-          <div className="pt-4 mt-4 border-t app-border px-1 space-y-3">
-            {/* Part 1: Auto / Dark / Light mode */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 h-4">
-                <span className="flex items-center gap-1.5 text-xs font-medium app-text-muted">
-                  <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-                  Appearance
+      {/* Display Preferences (anchored above Agent details footer in expanded mode) */}
+      {!isCollapsed && (
+        <div
+          data-testid="sidebar-appearance"
+          className="px-4 py-3 border-t app-border space-y-3"
+        >
+          {/* Part 1: Auto / Dark / Light mode */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 h-4">
+              <span className="flex items-center gap-1.5 text-xs font-medium app-text-muted">
+                <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                Appearance
+              </span>
+              {themeMode === 'auto' && (
+                <span
+                  data-testid="auto-mode-resolved"
+                  className="text-[11px] font-mono app-text-muted"
+                >
+                  {effectiveIsDark ? 'Dark' : 'Light'}
                 </span>
-                {themeMode === 'auto' && (
-                  <span
-                    data-testid="auto-mode-resolved"
-                    className="text-[11px] font-mono app-text-muted"
+              )}
+            </div>
+            <div
+              role="group"
+              aria-label="Appearance mode"
+              className="grid grid-cols-3 h-9 app-input border rounded-xl p-1"
+            >
+              {THEME_MODES.map((m) => {
+                const ModeIcon = m.icon;
+                const active = themeMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    data-testid={`theme-mode-${m.id}`}
+                    aria-pressed={active}
+                    onClick={() => onChangeThemeMode(m.id)}
+                    className={`inline-flex items-center justify-center gap-1 h-full text-[11px] font-medium rounded-lg transition-colors ${
+                      active ? 'app-surface font-semibold' : 'app-text-muted'
+                    }`}
                   >
-                    {effectiveIsDark ? 'Dark' : 'Light'}
-                  </span>
-                )}
-              </div>
-              <div
-                role="group"
-                aria-label="Appearance mode"
-                className="grid grid-cols-3 h-9 app-input border rounded-xl p-1"
+                    <ModeIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Part 2: Theme Palette (Auto pairs dark theme with Daylight Slate; Dark picks directly; Light uses Daylight Slate) */}
+          {themeMode !== 'light' && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="theme-palette-select"
+                className="flex items-center justify-between gap-1.5 h-4 text-xs font-medium app-text-muted"
               >
-                {THEME_MODES.map((m) => {
-                  const ModeIcon = m.icon;
-                  const active = themeMode === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      data-testid={`theme-mode-${m.id}`}
-                      aria-pressed={active}
-                      onClick={() => onChangeThemeMode(m.id)}
-                      className={`inline-flex items-center justify-center gap-1 h-full text-[11px] font-medium rounded-lg transition-colors ${
-                        active ? 'app-surface font-semibold' : 'app-text-muted'
-                      }`}
-                    >
-                      <ModeIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>{m.label}</span>
-                    </button>
-                  );
-                })}
+                <span className="flex items-center gap-1.5">
+                  <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+                  Theme
+                </span>
+                <span className="text-[11px] font-normal opacity-80">
+                  {themeMode === 'auto' ? 'Auto Pair' : 'Dark'}
+                </span>
+              </label>
+              <div className="relative">
+                {themeMode === 'auto' ? (
+                  <select
+                    id="theme-palette-select"
+                    data-testid="theme-palette-select"
+                    value={activeAutoPair.id}
+                    onChange={(e) => {
+                      const pair = AUTO_THEME_PAIRS.find((p) => p.id === e.target.value);
+                      if (pair) onSelectAutoThemePair(pair);
+                    }}
+                    className="w-full h-9 appearance-none app-input border rounded-xl pl-2.5 pr-8 text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
+                  >
+                    {AUTO_THEME_PAIRS.map((pair) => (
+                      <option key={pair.id} value={pair.id}>
+                        {pair.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    id="theme-palette-select"
+                    data-testid="theme-palette-select"
+                    value={activeThemeId}
+                    onChange={(e) => onChangeActiveTheme(e.target.value as ThemeId)}
+                    className="w-full h-9 appearance-none app-input border rounded-xl pl-2.5 pr-8 text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
+                  >
+                    {availableThemes.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <ChevronDown
+                  className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 app-text-muted"
+                  aria-hidden="true"
+                />
               </div>
             </div>
-
-            {/* Part 2: Theme Palette (Auto pairs dark theme with Daylight Slate; Dark picks directly; Light uses Daylight Slate) */}
-            {themeMode !== 'light' && (
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="theme-palette-select"
-                  className="flex items-center justify-between gap-1.5 h-4 text-xs font-medium app-text-muted"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Palette className="h-3.5 w-3.5" aria-hidden="true" />
-                    Theme
-                  </span>
-                  <span className="text-[11px] font-normal opacity-80">
-                    {themeMode === 'auto' ? 'Auto Pair' : 'Dark'}
-                  </span>
-                </label>
-                <div className="relative">
-                  {themeMode === 'auto' ? (
-                    <select
-                      id="theme-palette-select"
-                      data-testid="theme-palette-select"
-                      value={activeAutoPair.id}
-                      onChange={(e) => {
-                        const pair = AUTO_THEME_PAIRS.find((p) => p.id === e.target.value);
-                        if (pair) onSelectAutoThemePair(pair);
-                      }}
-                      className="w-full h-9 appearance-none app-input border rounded-xl pl-2.5 pr-8 text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
-                    >
-                      {AUTO_THEME_PAIRS.map((pair) => (
-                        <option key={pair.id} value={pair.id}>
-                          {pair.label}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <select
-                      id="theme-palette-select"
-                      data-testid="theme-palette-select"
-                      value={activeThemeId}
-                      onChange={(e) => onChangeActiveTheme(e.target.value as ThemeId)}
-                      className="w-full h-9 appearance-none app-input border rounded-xl pl-2.5 pr-8 text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
-                    >
-                      {availableThemes.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.label}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <ChevronDown
-                    className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 app-text-muted"
-                    aria-hidden="true"
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </nav>
+          )}
+        </div>
+      )}
 
       {/* Router Agent Info Footer */}
       {isCollapsed ? (

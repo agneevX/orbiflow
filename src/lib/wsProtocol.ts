@@ -17,7 +17,14 @@ import type {
   TrafficPoint,
 } from '../types/telemetry';
 
-export type DashboardTabId = 'overview' | 'flows' | 'hosts' | 'alerts' | 'setup' | 'settings';
+export type DashboardTabId =
+  | 'overview'
+  | 'flows'
+  | 'hosts'
+  | 'map'
+  | 'alerts'
+  | 'setup'
+  | 'settings';
 export type DevicesSubTabId = 'list' | 'map';
 
 export interface ClientSubscription {
@@ -84,6 +91,7 @@ const VALID_TABS = new Set<DashboardTabId>([
   'overview',
   'flows',
   'hosts',
+  'map',
   'alerts',
   'setup',
   'settings',
@@ -116,7 +124,10 @@ function needsFlows(sub: ClientSubscription): boolean {
 }
 
 function needsHosts(sub: ClientSubscription): boolean {
-  return sub.visible && (sub.tab === 'overview' || sub.tab === 'hosts' || sub.tab === 'settings');
+  return (
+    sub.visible &&
+    (sub.tab === 'overview' || sub.tab === 'hosts' || sub.tab === 'map' || sub.tab === 'settings')
+  );
 }
 
 function needsClientLinks(sub: ClientSubscription): boolean {
@@ -124,7 +135,10 @@ function needsClientLinks(sub: ClientSubscription): boolean {
 }
 
 function needsTopology(sub: ClientSubscription): boolean {
-  return sub.visible && ((sub.tab === 'hosts' && sub.subTab === 'map') || sub.tab === 'settings');
+  return (
+    sub.visible &&
+    (sub.tab === 'map' || (sub.tab === 'hosts' && sub.subTab === 'map') || sub.tab === 'settings')
+  );
 }
 
 function filterWireClientLinks(links: ClientDestinationLink[]): ClientDestinationLink[] {

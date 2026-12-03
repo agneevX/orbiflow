@@ -239,3 +239,33 @@ test('LanServiceDiscovery merges multi-protocol services and preserves highest-p
   });
   assert.equal(discovery.lookup('8.8.8.8'), null);
 });
+
+test('LanServiceDiscovery supports configurable polling interval and enable/disable gating', async () => {
+  const { clampServiceDiscoveryIntervalSec } = await import('../../server/serviceDiscovery');
+  assert.equal(clampServiceDiscoveryIntervalSec(5), 15);
+  assert.equal(clampServiceDiscoveryIntervalSec(99999), 3600);
+  assert.equal(clampServiceDiscoveryIntervalSec(120), 120);
+  assert.equal(clampServiceDiscoveryIntervalSec(undefined), 60);
+
+  const discovery = new LanServiceDiscovery({ enabled: true, intervalSec: 300 });
+  assert.deepEqual(discovery.getConfig(), { enabled: true, intervalSec: 300 });
+
+  discovery.ingestCandidate({
+    ip: '192.168.1.88',
+    name: 'Kitchen Speaker',
+    protocol: 'AirPlay',
+    serviceLabel: 'AirPlay',
+    score: 90,
+  });
+  assert.equal(discovery.lookup('192.168.1.88')?.name, 'Kitchen Speaker');
+
+  // Disabling suppresses lookup & scanNow cleanly
+  discovery.updateConfig({ enabled: false, intervalSec: 120 });
+  assert.deepEqual(discovery.getConfig(), { enabled: false, intervalSec: 120 });
+  assert.equal(discovery.lookup('192.168.1.88'), null);
+  assert.equal(discovery.scanNow(['192.168.1.88']), false);
+
+  // Re-enabling restores config
+  discovery.updateConfig({ enabled: true, intervalSec: 30 });
+  assert.deepEqual(discovery.getConfig(), { enabled: true, intervalSec: 30 });
+});

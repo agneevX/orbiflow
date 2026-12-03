@@ -28,12 +28,13 @@ const TAB_TITLES: Record<NavTab, string> = {
   overview: 'Home',
   flows: 'Connections',
   hosts: 'Devices',
+  map: 'Network Map',
   alerts: 'Alerts',
   setup: 'Agent',
   settings: 'Settings',
 };
 
-const PAUSABLE_TABS = new Set<NavTab>(['overview', 'flows', 'hosts']);
+const PAUSABLE_TABS = new Set<NavTab>(['overview', 'flows', 'hosts', 'map']);
 
 export function TopBar({
   activeTab,

@@ -573,6 +573,25 @@ export function parseNetbiosNodeStatus(buf: Buffer): string | null {
  * - Active SSDP / UPnP (Smart TVs, Chromecast DIAL, Roku, Sonos, media servers)
  * - Targeted unicast NetBIOS NBSTAT (UDP 137) + unicast mDNS reverse PTR for private LAN IPs
  */
+export interface ServiceDiscoveryConfig {
+  enabled: boolean;
+  intervalSec: number;
+}
+
+export const DEFAULT_SERVICE_DISCOVERY_ENABLED = true;
+export const DEFAULT_SERVICE_DISCOVERY_INTERVAL_SEC = 60;
+export const MIN_SERVICE_DISCOVERY_INTERVAL_SEC = 15;
+export const MAX_SERVICE_DISCOVERY_INTERVAL_SEC = 3600;
+
+export function clampServiceDiscoveryIntervalSec(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_SERVICE_DISCOVERY_INTERVAL_SEC;
+  return Math.max(
+    MIN_SERVICE_DISCOVERY_INTERVAL_SEC,
+    Math.min(MAX_SERVICE_DISCOVERY_INTERVAL_SEC, Math.round(n))
+  );
+}
+
 export class LanServiceDiscovery {
   private cache = new Map<string, DiscoveredServiceIdentity>();
   private probedIps = new Map<string, number>();
@@ -580,41 +599,116 @@ export class LanServiceDiscovery {
   private mdnsSocket: dgram.Socket | null = null;
   private ssdpSocket: dgram.Socket | null = null;
   private nbnsSocket: dgram.Socket | null = null;
+  private initialSweepTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private onDiscovered: ((entry: DiscoveredServiceIdentity) => void) | null = null;
   private started = false;
-  private readonly ttlMs = 10 * 60_000;
-  private readonly probeCooldownMs = 3 * 60_000;
+  private wantsRunning = false;
+  private enabled = DEFAULT_SERVICE_DISCOVERY_ENABLED;
+  private intervalSec = DEFAULT_SERVICE_DISCOVERY_INTERVAL_SEC;
   private readonly maxEntries = 500;
 
-  constructor(options?: { onDiscovered?: (entry: DiscoveredServiceIdentity) => void }) {
+  constructor(options?: {
+    enabled?: boolean;
+    intervalSec?: number;
+    onDiscovered?: (entry: DiscoveredServiceIdentity) => void;
+  }) {
+    if (typeof options?.enabled === 'boolean') {
+      this.enabled = options.enabled;
+    }
+    if (options?.intervalSec !== undefined) {
+      this.intervalSec = clampServiceDiscoveryIntervalSec(options.intervalSec);
+    }
     this.onDiscovered = options?.onDiscovered ?? null;
+  }
+
+  private get ttlMs(): number {
+    return Math.max(10 * 60_000, this.intervalSec * 10 * 1000);
+  }
+
+  private get probeCooldownMs(): number {
+    return Math.max(60_000, Math.min(15 * 60_000, this.intervalSec * 3 * 1000));
   }
 
   public setOnDiscovered(cb: ((entry: DiscoveredServiceIdentity) => void) | null): void {
     this.onDiscovered = cb;
   }
 
+  public isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  public getConfig(): ServiceDiscoveryConfig {
+    return {
+      enabled: this.enabled,
+      intervalSec: this.intervalSec,
+    };
+  }
+
+  public updateConfig(cfg: Partial<ServiceDiscoveryConfig>): void {
+    const prevEnabled = this.enabled;
+    const prevInterval = this.intervalSec;
+    if (typeof cfg.enabled === 'boolean') {
+      this.enabled = cfg.enabled;
+    }
+    if (cfg.intervalSec !== undefined) {
+      this.intervalSec = clampServiceDiscoveryIntervalSec(cfg.intervalSec);
+    }
+
+    if (!this.enabled) {
+      if (this.started) {
+        this.pauseSockets();
+      }
+      return;
+    }
+
+    if (!prevEnabled && this.enabled && this.wantsRunning) {
+      this.start();
+      return;
+    }
+
+    if (this.started && prevInterval !== this.intervalSec) {
+      this.restartPollTimer();
+    }
+  }
+
+  private restartPollTimer(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (!this.started || !this.enabled) return;
+    this.pollTimer = setInterval(() => {
+      if (this.started && this.enabled) this.triggerSweep();
+    }, this.intervalSec * 1000);
+    this.pollTimer.unref?.();
+  }
+
   public start(): void {
-    if (this.started) return;
+    this.wantsRunning = true;
+    if (!this.enabled || this.started) return;
     this.started = true;
 
     this.initMdnsSocket();
     this.initSsdpSocket();
     this.initNbnsSocket();
 
-    // Run an initial discovery sweep shortly after startup, then periodically every 60s
-    setTimeout(() => {
-      if (this.started) this.triggerSweep();
+    // Run an initial discovery sweep shortly after startup, then periodically on intervalSec
+    this.initialSweepTimer = setTimeout(() => {
+      this.initialSweepTimer = null;
+      if (this.started && this.enabled) this.triggerSweep();
     }, 1500);
+    this.initialSweepTimer.unref?.();
 
-    this.pollTimer = setInterval(() => {
-      if (this.started) this.triggerSweep();
-    }, 60_000);
+    this.restartPollTimer();
   }
 
-  public stop(): void {
+  private pauseSockets(): void {
     this.started = false;
+    if (this.initialSweepTimer) {
+      clearTimeout(this.initialSweepTimer);
+      this.initialSweepTimer = null;
+    }
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -633,8 +727,28 @@ export class LanServiceDiscovery {
     this.nbnsSocket = null;
   }
 
+  public stop(): void {
+    this.wantsRunning = false;
+    this.pauseSockets();
+  }
+
+  public scanNow(ips: string[] = []): boolean {
+    if (!this.enabled) return false;
+    if (!this.started) {
+      this.start();
+    }
+    this.triggerSweep();
+    if (ips.length > 0) {
+      for (const ip of ips) {
+        this.probedIps.delete(ip);
+      }
+      this.probeIps(ips);
+    }
+    return true;
+  }
+
   public lookup(ip: string, now = Date.now()): DiscoveredServiceIdentity | null {
-    if (!ip || !isSafeLanTargetIp(ip)) return null;
+    if (!this.enabled || !ip || !isSafeLanTargetIp(ip)) return null;
     const entry = this.cache.get(ip);
     if (entry && now - entry.updatedAt <= this.ttlMs) {
       return entry;
@@ -650,7 +764,7 @@ export class LanServiceDiscovery {
    * (useful in Docker bridge environments where multicast packets do not cross to the container).
    */
   public probeIps(ips: string[]): void {
-    if (!this.started) return;
+    if (!this.enabled || !this.started) return;
     const now = Date.now();
     let budget = 12;
     for (const ip of ips) {
@@ -676,7 +790,9 @@ export class LanServiceDiscovery {
 
   public getStats() {
     return {
-      discoveredCount: this.cache.size,
+      enabled: this.enabled,
+      intervalSec: this.intervalSec,
+      discoveredCount: this.enabled ? this.cache.size : 0,
     };
   }
 

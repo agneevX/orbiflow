@@ -319,6 +319,8 @@ function makeSnapshot(): DashboardSnapshot {
       lanDnsTtlSec: 600,
       stripLanDomain: true,
       inferDeviceNames: true,
+      serviceDiscoveryEnabled: true,
+      serviceDiscoveryIntervalSec: 60,
       dhcpLeasesPath: '',
       ispName: 'Fiber 1G',
       ispMaxDownMbps: 1000,

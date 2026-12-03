@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   Copy,
   Database,
   Eye,
@@ -10,6 +11,7 @@ import {
   Loader2,
   Network,
   Plus,
+  Radar,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -76,13 +78,13 @@ const SETTINGS_SECTIONS: Array<{
   {
     id: 'general',
     label: 'General',
-    subtitle: 'Display units, naming, and visible sections',
+    subtitle: 'Display units, clock format, and visible sections',
     icon: SlidersHorizontal,
   },
   {
     id: 'dns',
     label: 'DNS & Hostnames',
-    subtitle: 'Private LAN/VLAN and public reverse PTR lookups',
+    subtitle: 'Device discovery, naming fallback, and reverse DNS',
     icon: Globe,
   },
   {
@@ -110,7 +112,7 @@ const FEATURE_ITEMS: Array<{ key: keyof FeatureVisibility; label: string; desc: 
   {
     key: 'trafficMap',
     label: 'Network Map',
-    desc: 'Interactive topology view inside Devices',
+    desc: 'Interactive topology & satellite map tab',
   },
   {
     key: 'connections',
@@ -119,7 +121,7 @@ const FEATURE_ITEMS: Array<{ key: keyof FeatureVisibility; label: string; desc: 
   },
   {
     key: 'devices',
-    label: 'Device List',
+    label: 'Devices',
     desc: 'Connected LAN devices table & custom aliases',
   },
   { key: 'alerts', label: 'Alerts', desc: 'Traffic alert rules, history & notifications' },
@@ -133,6 +135,15 @@ const DNS_METHOD_LABELS: Record<LanDnsTestResult['method'], string> = {
   'router-fallback': 'Router gateway fallback',
   none: 'Unresolved',
 };
+
+const SERVICE_DISCOVERY_INTERVAL_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 30, label: 'Every 30 seconds' },
+  { value: 60, label: 'Every 1 minute (default)' },
+  { value: 120, label: 'Every 2 minutes' },
+  { value: 300, label: 'Every 5 minutes' },
+  { value: 600, label: 'Every 10 minutes' },
+  { value: 1800, label: 'Every 30 minutes' },
+];
 
 function generateClientRandomToken(): string {
   const bytes = new Uint8Array(24);
@@ -174,6 +185,14 @@ export function SettingsView({
   const [inferDeviceNames, setInferDeviceNames] = useState(
     serverConfig.inferDeviceNames !== false
   );
+  const [serviceDiscoveryEnabled, setServiceDiscoveryEnabled] = useState(
+    serverConfig.serviceDiscoveryEnabled !== false
+  );
+  const [serviceDiscoveryIntervalSec, setServiceDiscoveryIntervalSec] = useState(
+    serverConfig.serviceDiscoveryIntervalSec || 60
+  );
+  const [scanningDiscovery, setScanningDiscovery] = useState(false);
+  const [scanDiscoveryNotice, setScanDiscoveryNotice] = useState('');
   const [rdnsServer, setRdnsServer] = useState(serverConfig.rdnsServer || '');
   const [rdnsServerError, setRdnsServerError] = useState('');
   const [lanDnsEnabled, setLanDnsEnabled] = useState(serverConfig.lanDnsEnabled !== false);
@@ -213,6 +232,8 @@ export function SettingsView({
     persistenceMode: serverConfig.persistenceMode,
     cacheDir: serverConfig.cacheDir || '/config/cache',
     inferDeviceNames: serverConfig.inferDeviceNames !== false,
+    serviceDiscoveryEnabled: serverConfig.serviceDiscoveryEnabled !== false,
+    serviceDiscoveryIntervalSec: serverConfig.serviceDiscoveryIntervalSec || 60,
     rdnsServer: serverConfig.rdnsServer || '',
     lanDnsEnabled: serverConfig.lanDnsEnabled !== false,
     lanDnsServer: serverConfig.lanDnsServer || '',
@@ -229,6 +250,8 @@ export function SettingsView({
     setPersistenceMode(serverConfig.persistenceMode);
     setCacheDir(serverConfig.cacheDir || '/config/cache');
     setInferDeviceNames(serverConfig.inferDeviceNames !== false);
+    setServiceDiscoveryEnabled(serverConfig.serviceDiscoveryEnabled !== false);
+    setServiceDiscoveryIntervalSec(serverConfig.serviceDiscoveryIntervalSec || 60);
     setRdnsServer(serverConfig.rdnsServer || '');
     setLanDnsEnabled(serverConfig.lanDnsEnabled !== false);
     setLanDnsServer(serverConfig.lanDnsServer || '');
@@ -244,6 +267,8 @@ export function SettingsView({
         persistenceMode,
         cacheDir,
         inferDeviceNames,
+        serviceDiscoveryEnabled,
+        serviceDiscoveryIntervalSec,
         rdnsServer,
         lanDnsEnabled,
         lanDnsServer,
@@ -256,6 +281,8 @@ export function SettingsView({
       persistenceMode,
       cacheDir,
       inferDeviceNames,
+      serviceDiscoveryEnabled,
+      serviceDiscoveryIntervalSec,
       rdnsServer,
       lanDnsEnabled,
       lanDnsServer,
@@ -272,6 +299,8 @@ export function SettingsView({
     setPersistenceMode(serverConfig.persistenceMode);
     setCacheDir(serverConfig.cacheDir || '/config/cache');
     setInferDeviceNames(serverConfig.inferDeviceNames !== false);
+    setServiceDiscoveryEnabled(serverConfig.serviceDiscoveryEnabled !== false);
+    setServiceDiscoveryIntervalSec(serverConfig.serviceDiscoveryIntervalSec || 60);
     setRdnsServer(serverConfig.rdnsServer || '');
     setRdnsServerError('');
     setLanDnsEnabled(serverConfig.lanDnsEnabled !== false);
@@ -322,6 +351,8 @@ export function SettingsView({
         persistenceMode,
         cacheDir: cacheDir.trim() || '/config/cache',
         inferDeviceNames,
+        serviceDiscoveryEnabled,
+        serviceDiscoveryIntervalSec,
         rdnsServer: dnsCheck.value,
         lanDnsEnabled,
         lanDnsServer: lanDnsCheck.value,
@@ -339,6 +370,30 @@ export function SettingsView({
       setTimeout(() => setSavedNotice(''), 3200);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleScanServiceDiscovery = async () => {
+    setScanningDiscovery(true);
+    setScanDiscoveryNotice('');
+    try {
+      const resp = await fetch('/api/discovery/scan', { method: 'POST' });
+      const data = await resp.json().catch(() => ({ ok: false }));
+      if (resp.ok && data.ok) {
+        const probed = typeof data.probedIps === 'number' ? data.probedIps : 0;
+        setScanDiscoveryNotice(
+          probed > 0
+            ? `Sweep triggered (${probed} unresolved host${probed === 1 ? '' : 's'} probed)`
+            : 'mDNS / UPnP sweep triggered'
+        );
+      } else {
+        setScanDiscoveryNotice(data.error || 'Enable and save discovery before scanning');
+      }
+    } catch {
+      setScanDiscoveryNotice('Unable to trigger discovery scan');
+    } finally {
+      setScanningDiscovery(false);
+      setTimeout(() => setScanDiscoveryNotice(''), 4000);
     }
   };
 
@@ -570,24 +625,6 @@ export function SettingsView({
                   </div>
                 </div>
 
-                {/* Inferred Device Names Row */}
-                <label className="px-5 sm:px-6 py-4 flex items-start sm:items-center justify-between gap-4 cursor-pointer">
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium">Inferred Device Names</div>
-                    <p className="text-xs app-text-muted mt-0.5">
-                      Infer device types (for example, Apple Device or Gaming Device) from active
-                      traffic when no alias, reverse DNS, or DHCP hostname is available.
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    data-testid="infer-device-names-toggle"
-                    checked={inferDeviceNames}
-                    onChange={(e) => setInferDeviceNames(e.target.checked)}
-                    className="mt-1 sm:mt-0 h-4 w-4 rounded text-sky-500 focus:ring-sky-500 shrink-0"
-                  />
-                </label>
-
                 {/* App Features & Sections */}
                 <div data-testid="feature-visibility-section" className="px-5 sm:px-6 py-5 space-y-3">
                   <div className="flex items-baseline justify-between gap-2">
@@ -644,6 +681,138 @@ export function SettingsView({
             {/* DNS & HOSTNAMES SECTION */}
             {activeSection === 'dns' && (
               <div className="divide-y app-border">
+                {/* Device Identification & Naming Pipeline */}
+                <div
+                  data-testid="device-naming-section"
+                  className="px-5 sm:px-6 py-5 space-y-4"
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-medium">Device Identification &amp; Naming</h3>
+                      <p className="text-xs app-text-muted mt-0.5">
+                        Names resolve in order:{' '}
+                        <span className="app-text-secondary">
+                          Custom Alias → LAN Reverse DNS → Local Discovery → DHCP → Inferred Name → IP
+                        </span>
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-mono app-text-muted tabular-nums">
+                      {serverStats.serviceDiscoveryCount ?? 0} discovered
+                    </span>
+                  </div>
+
+                  {/* Step 1: Local Service Discovery */}
+                  <div className="rounded-xl border app-border p-4 space-y-3.5">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold">
+                          <Radar className="h-3.5 w-3.5 text-sky-500 shrink-0" aria-hidden="true" />
+                          <span>Local Service Discovery (mDNS / UPnP / NetBIOS)</span>
+                        </div>
+                        <p className="text-xs app-text-muted mt-1 leading-relaxed">
+                          Listens passively to mDNS announcements and runs periodic multicast{' '}
+                          <TechTerm
+                            label="mDNS / SSDP"
+                            tip="Multicast DNS (UDP 5353) and UPnP SSDP (UDP 1900) discover friendly names advertised by Apple, Chromecast, Sonos, printers, and smart home devices."
+                          />{' '}
+                          sweeps plus targeted NetBIOS probes for unnamed LAN hosts.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        aria-label="Enable local service discovery"
+                        data-testid="service-discovery-enabled-toggle"
+                        checked={serviceDiscoveryEnabled}
+                        onChange={(e) => setServiceDiscoveryEnabled(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded text-sky-500 focus:ring-sky-500 shrink-0"
+                      />
+                    </div>
+
+                    {serviceDiscoveryEnabled && (
+                      <div className="pt-3 border-t app-border flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                        <div className="space-y-1.5 flex-1 max-w-xs">
+                          <label
+                            htmlFor="service-discovery-interval-select"
+                            className="block text-xs font-medium app-text-secondary"
+                          >
+                            Active Sweep Interval
+                          </label>
+                          <div className="relative">
+                            <select
+                              id="service-discovery-interval-select"
+                              data-testid="service-discovery-interval-select"
+                              value={serviceDiscoveryIntervalSec}
+                              onChange={(e) =>
+                                setServiceDiscoveryIntervalSec(Number(e.target.value) || 60)
+                              }
+                              className="w-full h-9 appearance-none app-input border rounded-xl pl-3 pr-8 text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
+                            >
+                              {SERVICE_DISCOVERY_INTERVAL_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDown
+                              className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 app-text-muted"
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5">
+                          {scanDiscoveryNotice && (
+                            <span
+                              data-testid="service-discovery-scan-notice"
+                              className="text-[11px] app-text-muted"
+                            >
+                              {scanDiscoveryNotice}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="service-discovery-scan-btn"
+                            disabled={
+                              scanningDiscovery || serverConfig.serviceDiscoveryEnabled === false
+                            }
+                            onClick={() => void handleScanServiceDiscovery()}
+                            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border app-border app-row-hover text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50 transition-colors"
+                          >
+                            {scanningDiscovery ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <RefreshCw className="h-3.5 w-3.5 app-text-muted" aria-hidden="true" />
+                            )}
+                            <span>{scanningDiscovery ? 'Scanning...' : 'Scan Now'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Step 2: Inferred Device Names (Fallback when Discovery & DNS have no match) */}
+                  <label className="rounded-xl border app-border p-4 flex items-start justify-between gap-4 cursor-pointer">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold">
+                        Inferred Device Names (Traffic Fallback)
+                      </div>
+                      <p className="text-xs app-text-muted mt-1 leading-relaxed">
+                        When no Custom Alias, LAN Reverse DNS,{' '}
+                        {serviceDiscoveryEnabled ? 'Local Service Discovery, ' : ''}or DHCP
+                        hostname matches a device, infer a category label (such as Apple Device or
+                        Gaming Device) from its active traffic destinations.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      data-testid="infer-device-names-toggle"
+                      checked={inferDeviceNames}
+                      onChange={(e) => setInferDeviceNames(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded text-sky-500 focus:ring-sky-500 shrink-0"
+                    />
+                  </label>
+                </div>
+
                 {/* Private Reverse DNS (LAN & VLANs) */}
                 <div className="px-5 sm:px-6 py-5 space-y-4">
                   <div className="flex items-start justify-between gap-4">
