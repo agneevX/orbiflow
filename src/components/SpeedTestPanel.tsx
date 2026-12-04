@@ -89,7 +89,7 @@ function formatScheduleCountdown(nextRunAt: number | undefined, timeFormat: Time
   const deltaMin = Math.round((nextRunAt - Date.now()) / 60_000);
   if (deltaMin <= 1) return 'Next run due soon';
   if (deltaMin < 60) return `Next in ${deltaMin}m`;
-  return `Next ${formatTimestamp(nextRunAt, false, false, timeFormat)}`;
+  return `Next ${formatTimestamp(nextRunAt, true, false, timeFormat)}`;
 }
 
 export function SpeedTestPanel({
@@ -225,7 +225,7 @@ export function SpeedTestPanel({
               </>
             ) : latest ? (
               <>
-                {formatTimestamp(latest.timestamp, false, false, timeFormat)}
+                {formatTimestamp(latest.timestamp, true, false, timeFormat)}
                 {latest.serverLocation ? ` · ${latest.serverLocation}` : ''}
                 {' · '}
                 {latest.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}
@@ -571,7 +571,7 @@ export function SpeedTestPanel({
                 {history.map((item) => (
                   <tr key={item.id} className="h-10 app-row-hover transition-colors">
                     <td className="py-2 px-4 sm:px-5 whitespace-nowrap">
-                      {formatTimestamp(item.timestamp, false, false, timeFormat)}
+                      {formatTimestamp(item.timestamp, true, false, timeFormat)}
                     </td>
                     <td className="py-2 px-3 whitespace-nowrap font-medium">
                       {formatMbpsReadout(item.downloadMbps)}{' '}
