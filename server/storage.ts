@@ -11,6 +11,7 @@ import type {
   PersistenceMode,
   SatelliteConfig,
   ServerConfig,
+  SpeedTestResult,
   TablePreferences,
   TimeFormat,
   TrafficPoint,
@@ -45,6 +46,8 @@ export interface PersistedUserConfig {
   ispName?: string;
   ispMaxDownMbps?: number;
   ispMaxUpMbps?: number;
+  speedTestScheduleIntervalMin?: number;
+  speedTestHistory?: SpeedTestResult[];
   timeFormat?: TimeFormat;
   vlans?: VlanConfig[];
   tablePreferences?: TablePreferences;
@@ -63,6 +66,7 @@ export interface PersistedEngineState {
   peakTxBps: number;
   rules: AlertRule[];
   alerts: AlertEvent[];
+  speedTestHistory?: SpeedTestResult[];
   serverConfig: ServerConfig;
 }
 

@@ -235,6 +235,23 @@
   background-color: var(--bg-hover);
 }
 
+.app-nav-active {
+  background-color: color-mix(in srgb, var(--accent-primary) 13%, transparent);
+  color: var(--text-primary);
+}
+
+.app-accent {
+  color: var(--accent-primary);
+}
+
+.app-accent-bg {
+  background-color: var(--accent-primary);
+}
+
+.app-bar-track {
+  background-color: color-mix(in srgb, var(--text-muted) 22%, transparent);
+}
+
 .app-btn-primary {
   background-color: var(--btn-primary-bg);
   color: var(--btn-primary-ink);

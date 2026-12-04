@@ -378,7 +378,10 @@ export type AlertMetric =
   | 'new_device'
   | 'agent_offline'
   | 'router_high_load'
-  | 'router_high_mem';
+  | 'router_high_mem'
+  | 'speedtest_low_down_mbps'
+  | 'speedtest_low_up_mbps'
+  | 'speedtest_high_ping_ms';
 
 export interface AlertRule {
   id: string;
@@ -467,6 +470,7 @@ export interface TablePreferences {
 
 export interface FeatureVisibility {
   flows: boolean;
+  speedTest: boolean;
   topDevices: boolean;
   topDestinations: boolean;
   trafficMap: boolean;
@@ -474,6 +478,39 @@ export interface FeatureVisibility {
   devices: boolean;
   alerts: boolean;
   agent: boolean;
+}
+
+export type SpeedTestPhase = 'latency' | 'download' | 'upload';
+export type SpeedTestState = 'idle' | 'running' | 'error';
+export type SpeedTestTrigger = 'manual' | 'scheduled';
+
+export interface SpeedTestStatus {
+  state: SpeedTestState;
+  phase?: SpeedTestPhase;
+  progressPct: number;
+  trigger?: SpeedTestTrigger;
+  startedAt?: number;
+  liveDownloadMbps?: number;
+  liveUploadMbps?: number;
+  livePingMs?: number;
+  serverLocation?: string;
+  nextScheduledRunAt?: number;
+  lastError?: string;
+}
+
+export interface SpeedTestResult {
+  id: string;
+  timestamp: number;
+  trigger: SpeedTestTrigger;
+  downloadMbps: number;
+  uploadMbps: number;
+  pingMs: number;
+  jitterMs: number;
+  serverLocation?: string;
+  ispMaxDownMbps: number;
+  ispMaxUpMbps: number;
+  downPlanPct: number;
+  upPlanPct: number;
 }
 
 export interface ServerConfig {
@@ -495,6 +532,7 @@ export interface ServerConfig {
   ispName: string;
   ispMaxDownMbps: number;
   ispMaxUpMbps: number;
+  speedTestScheduleIntervalMin: number;
   timeFormat: TimeFormat;
   vlans?: VlanConfig[];
   tablePreferences: TablePreferences;
@@ -563,6 +601,8 @@ export interface DashboardSnapshot {
   alerts: AlertEvent[];
   notifications: NotificationConfig;
   deviceAliases: Record<string, DeviceAlias>;
+  speedTestStatus: SpeedTestStatus;
+  speedTestHistory: SpeedTestResult[];
   serverConfig: ServerConfig;
   serverStats: ServerStats;
 }

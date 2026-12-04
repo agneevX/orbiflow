@@ -25,6 +25,9 @@ import type {
   SatelliteTelemetry,
   ServerConfig,
   ServerStats,
+  SpeedTestResult,
+  SpeedTestStatus,
+  SpeedTestTrigger,
   TopologyTelemetry,
   TrafficPoint,
   WanDetails,
@@ -174,6 +177,27 @@ export const DEFAULT_ALERT_RULES: AlertRule[] = [
     name: 'High Router Memory Usage',
     metric: 'router_high_mem',
     threshold: 85,
+    enabled: false,
+  },
+  {
+    id: 'rule-speedtest-low-down',
+    name: 'Low Download Speed (Speed Test)',
+    metric: 'speedtest_low_down_mbps',
+    threshold: 100,
+    enabled: false,
+  },
+  {
+    id: 'rule-speedtest-low-up',
+    name: 'Low Upload Speed (Speed Test)',
+    metric: 'speedtest_low_up_mbps',
+    threshold: 20,
+    enabled: false,
+  },
+  {
+    id: 'rule-speedtest-high-ping',
+    name: 'High Latency (Speed Test)',
+    metric: 'speedtest_high_ping_ms',
+    threshold: 60,
     enabled: false,
   },
 ];
@@ -361,11 +385,19 @@ export class TrafficMonitorEngine {
     ispName: 'Internet',
     ispMaxDownMbps: 1000,
     ispMaxUpMbps: 200,
+    speedTestScheduleIntervalMin: 0,
     timeFormat: '12h',
     vlans: [],
     tablePreferences: sanitizeTablePreferences(DEFAULT_TABLE_PREFERENCES),
     featureVisibility: sanitizeFeatureVisibility(DEFAULT_FEATURE_VISIBILITY),
   };
+
+  private speedTestStatus: SpeedTestStatus = {
+    state: 'idle',
+    progressPct: 0,
+  };
+  private speedTestHistory: SpeedTestResult[] = [];
+  private readonly maxSpeedTestHistory = 100;
 
   private hostTopServicesCache = new Map<string, { services: string[]; updatedAt: number }>();
   private readonly topServicesRefreshMs = 15_000;
@@ -464,6 +496,8 @@ export class TrafficMonitorEngine {
         telegram: { ...this.notifications.telegram },
       },
       deviceAliases: { ...this.deviceAliases },
+      speedTestStatus: { ...this.speedTestStatus },
+      speedTestHistory: this.speedTestHistory.map((r) => ({ ...r })),
       serverConfig: { ...this.serverConfig },
       serverStats: { ...this.serverStats },
     };
@@ -720,6 +754,7 @@ export class TrafficMonitorEngine {
       peakTxBps?: number;
       rules?: AlertRule[];
       alerts?: AlertEvent[];
+      speedTestHistory?: SpeedTestResult[];
       serverConfig?: ServerConfig;
     },
     now = Date.now()
@@ -793,6 +828,9 @@ export class TrafficMonitorEngine {
     if (typeof saved.peakTxBps === 'number') this.peakTxBps = saved.peakTxBps;
     if (Array.isArray(saved.rules) && saved.rules.length > 0) this.rules = saved.rules;
     if (Array.isArray(saved.alerts)) this.alerts = saved.alerts;
+    if (Array.isArray(saved.speedTestHistory)) {
+      this.setSpeedTestHistory(saved.speedTestHistory);
+    }
     if (saved.serverConfig) {
       this.serverConfig = {
         ...this.serverConfig,
@@ -814,6 +852,7 @@ export class TrafficMonitorEngine {
       flowHistory: [...this.flowHistory],
       rules: this.rules.map((r) => ({ ...r })),
       alerts: this.alerts.map((a) => ({ ...a })),
+      speedTestHistory: this.speedTestHistory.map((r) => ({ ...r })),
       serverConfig: { ...this.serverConfig },
     };
     this.revisions.history += 1;
@@ -821,6 +860,7 @@ export class TrafficMonitorEngine {
     this.revisions.clientLinks += 1;
     this.revisions.rules += 1;
     this.revisions.alerts += 1;
+    this.revisions.speedTestHistory += 1;
     this.revisions.serverConfig += 1;
   }
 
@@ -837,6 +877,7 @@ export class TrafficMonitorEngine {
       peakRxBps?: number;
       peakTxBps?: number;
       alerts?: AlertEvent[];
+      speedTestHistory?: SpeedTestResult[];
     },
     now = Date.now()
   ): {
@@ -950,6 +991,24 @@ export class TrafficMonitorEngine {
       this.alerts = mergedAlerts;
     }
 
+    let speedTestChanged = false;
+    if (Array.isArray(saved.speedTestHistory) && saved.speedTestHistory.length > 0) {
+      const byId = new Map<string, SpeedTestResult>();
+      for (const r of saved.speedTestHistory) {
+        if (r && r.id && Number.isFinite(r.timestamp)) byId.set(r.id, r);
+      }
+      for (const r of this.speedTestHistory) {
+        if (r && r.id && Number.isFinite(r.timestamp)) byId.set(r.id, r);
+      }
+      const mergedSpeed = Array.from(byId.values())
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .slice(0, this.maxSpeedTestHistory);
+      if (mergedSpeed.length !== this.speedTestHistory.length) {
+        speedTestChanged = true;
+      }
+      this.speedTestHistory = mergedSpeed;
+    }
+
     this.latestSnapshot = {
       ...this.latestSnapshot,
       kpis: {
@@ -961,12 +1020,14 @@ export class TrafficMonitorEngine {
       rollupHistory: [...this.rollupHistory],
       flowHistory: [...this.flowHistory],
       alerts: this.alerts.map((a) => ({ ...a })),
+      speedTestHistory: this.speedTestHistory.map((r) => ({ ...r })),
     };
 
     if (addedHistory > 0) this.revisions.history += 1;
     if (addedRollup > 0) this.revisions.rollup += 1;
     if (addedFlowHistory > 0) this.revisions.clientLinks += 1;
     if (alertsChanged) this.revisions.alerts += 1;
+    if (speedTestChanged) this.revisions.speedTestHistory += 1;
 
     return {
       historyCount: this.history.length,
@@ -987,6 +1048,7 @@ export class TrafficMonitorEngine {
       peakTxBps: this.peakTxBps,
       rules: this.rules,
       alerts: this.alerts,
+      speedTestHistory: this.speedTestHistory,
       serverConfig: this.serverConfig,
     };
   }
@@ -1245,6 +1307,207 @@ export class TrafficMonitorEngine {
     delete this.deviceAliases[key];
     this.reapplyAliasesToLatestSnapshot();
     return this.getDeviceAliases();
+  }
+
+  public getSpeedTestStatus(): SpeedTestStatus {
+    return { ...this.speedTestStatus };
+  }
+
+  public setSpeedTestStatus(patch: Partial<SpeedTestStatus>): SpeedTestStatus {
+    const next: SpeedTestStatus = {
+      ...this.speedTestStatus,
+      ...patch,
+    };
+    if (next.state === 'idle') {
+      delete next.phase;
+      delete next.trigger;
+      delete next.startedAt;
+      delete next.liveDownloadMbps;
+      delete next.liveUploadMbps;
+      delete next.livePingMs;
+      delete next.lastError;
+      next.progressPct = 0;
+    }
+    this.speedTestStatus = next;
+    this.latestSnapshot = {
+      ...this.latestSnapshot,
+      speedTestStatus: { ...this.speedTestStatus },
+    };
+    this.revisions.speedTestStatus += 1;
+    return { ...this.speedTestStatus };
+  }
+
+  public getSpeedTestHistory(): SpeedTestResult[] {
+    return this.speedTestHistory.map((r) => ({ ...r }));
+  }
+
+  public setSpeedTestHistory(entries: SpeedTestResult[]): SpeedTestResult[] {
+    const clean: SpeedTestResult[] = [];
+    for (const item of Array.isArray(entries) ? entries : []) {
+      if (
+        !item ||
+        typeof item.id !== 'string' ||
+        !Number.isFinite(item.timestamp) ||
+        !Number.isFinite(item.downloadMbps) ||
+        !Number.isFinite(item.uploadMbps) ||
+        !Number.isFinite(item.pingMs)
+      ) {
+        continue;
+      }
+      const planDown = Math.max(1, Number(item.ispMaxDownMbps) || this.serverConfig.ispMaxDownMbps || 1000);
+      const planUp = Math.max(1, Number(item.ispMaxUpMbps) || this.serverConfig.ispMaxUpMbps || 200);
+      const downMbps = Math.max(0, Number(item.downloadMbps));
+      const upMbps = Math.max(0, Number(item.uploadMbps));
+      clean.push({
+        id: item.id,
+        timestamp: item.timestamp,
+        trigger: item.trigger === 'scheduled' ? 'scheduled' : 'manual',
+        downloadMbps: Number(downMbps.toFixed(1)),
+        uploadMbps: Number(upMbps.toFixed(1)),
+        pingMs: Number(Math.max(0, Number(item.pingMs)).toFixed(1)),
+        jitterMs: Number(Math.max(0, Number(item.jitterMs) || 0).toFixed(1)),
+        ...(typeof item.serverLocation === 'string' && item.serverLocation.trim()
+          ? { serverLocation: item.serverLocation.trim() }
+          : {}),
+        ispMaxDownMbps: planDown,
+        ispMaxUpMbps: planUp,
+        downPlanPct:
+          Number.isFinite(item.downPlanPct)
+            ? Math.max(0, Math.round(item.downPlanPct))
+            : Math.round((downMbps / planDown) * 100),
+        upPlanPct:
+          Number.isFinite(item.upPlanPct)
+            ? Math.max(0, Math.round(item.upPlanPct))
+            : Math.round((upMbps / planUp) * 100),
+      });
+    }
+    clean.sort((a, b) => b.timestamp - a.timestamp);
+    this.speedTestHistory = clean.slice(0, this.maxSpeedTestHistory);
+    this.latestSnapshot = {
+      ...this.latestSnapshot,
+      speedTestHistory: this.speedTestHistory.map((r) => ({ ...r })),
+    };
+    this.revisions.speedTestHistory += 1;
+    return this.getSpeedTestHistory();
+  }
+
+  public clearSpeedTestHistory(): void {
+    this.speedTestHistory = [];
+    this.latestSnapshot = {
+      ...this.latestSnapshot,
+      speedTestHistory: [],
+    };
+    this.revisions.speedTestHistory += 1;
+  }
+
+  public recordSpeedTestResult(input: {
+    timestamp?: number;
+    trigger: SpeedTestTrigger;
+    downloadMbps: number;
+    uploadMbps: number;
+    pingMs: number;
+    jitterMs: number;
+    serverLocation?: string;
+  }): { result: SpeedTestResult; newAlerts: AlertEvent[] } {
+    const ts =
+      typeof input.timestamp === 'number' && Number.isFinite(input.timestamp)
+        ? Math.round(input.timestamp)
+        : Date.now();
+    const planDown = Math.max(1, this.serverConfig.ispMaxDownMbps || 1000);
+    const planUp = Math.max(1, this.serverConfig.ispMaxUpMbps || 200);
+    const downloadMbps = Number(Math.max(0, input.downloadMbps).toFixed(1));
+    const uploadMbps = Number(Math.max(0, input.uploadMbps).toFixed(1));
+    const pingMs = Number(Math.max(0, input.pingMs).toFixed(1));
+    const jitterMs = Number(Math.max(0, input.jitterMs).toFixed(1));
+    const result: SpeedTestResult = {
+      id: `st-${ts}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: ts,
+      trigger: input.trigger === 'scheduled' ? 'scheduled' : 'manual',
+      downloadMbps,
+      uploadMbps,
+      pingMs,
+      jitterMs,
+      ...(input.serverLocation ? { serverLocation: input.serverLocation } : {}),
+      ispMaxDownMbps: planDown,
+      ispMaxUpMbps: planUp,
+      downPlanPct: Math.round((downloadMbps / planDown) * 100),
+      upPlanPct: Math.round((uploadMbps / planUp) * 100),
+    };
+
+    this.speedTestHistory = [result, ...this.speedTestHistory].slice(0, this.maxSpeedTestHistory);
+    this.speedTestStatus = {
+      state: 'idle',
+      progressPct: 0,
+      ...(this.speedTestStatus.nextScheduledRunAt !== undefined
+        ? { nextScheduledRunAt: this.speedTestStatus.nextScheduledRunAt }
+        : {}),
+      ...(result.serverLocation ? { serverLocation: result.serverLocation } : {}),
+    };
+
+    const newAlerts = this.evaluateSpeedTestRules(result);
+
+    this.latestSnapshot = {
+      ...this.latestSnapshot,
+      speedTestStatus: { ...this.speedTestStatus },
+      speedTestHistory: this.speedTestHistory.map((r) => ({ ...r })),
+      alerts: this.alerts.map((a) => ({ ...a })),
+    };
+    this.revisions.speedTestStatus += 1;
+    this.revisions.speedTestHistory += 1;
+    if (newAlerts.length > 0) {
+      this.revisions.alerts += 1;
+    }
+
+    return { result, newAlerts };
+  }
+
+  private evaluateSpeedTestRules(result: SpeedTestResult): AlertEvent[] {
+    const triggered: AlertEvent[] = [];
+    for (const rule of this.rules) {
+      if (!rule.enabled) continue;
+      let value = 0;
+      let shouldFire = false;
+      let severity: 'warning' | 'critical' = 'warning';
+      let message = '';
+
+      if (rule.metric === 'speedtest_low_down_mbps') {
+        value = result.downloadMbps;
+        shouldFire = value < rule.threshold;
+        severity = value < rule.threshold * 0.6 ? 'critical' : 'warning';
+        message = `Speed test download measured ${value} Mbps (below ${rule.threshold} Mbps threshold)`;
+      } else if (rule.metric === 'speedtest_low_up_mbps') {
+        value = result.uploadMbps;
+        shouldFire = value < rule.threshold;
+        severity = value < rule.threshold * 0.6 ? 'critical' : 'warning';
+        message = `Speed test upload measured ${value} Mbps (below ${rule.threshold} Mbps threshold)`;
+      } else if (rule.metric === 'speedtest_high_ping_ms') {
+        value = result.pingMs;
+        shouldFire = value > rule.threshold;
+        severity = value > rule.threshold * 1.5 ? 'critical' : 'warning';
+        message = `Speed test latency measured ${value} ms (above ${rule.threshold} ms threshold)`;
+      } else {
+        continue;
+      }
+
+      if (shouldFire) {
+        const alert: AlertEvent = {
+          id: `${rule.id}-${result.timestamp}-${triggered.length}`,
+          ruleId: rule.id,
+          ruleName: rule.name,
+          severity,
+          message,
+          value,
+          threshold: rule.threshold,
+          timestamp: result.timestamp,
+          acknowledged: false,
+        };
+        this.lastAlertFiredAt.set(rule.id, result.timestamp);
+        this.alerts.unshift(alert);
+        if (this.alerts.length > 50) this.alerts.pop();
+        triggered.push(alert);
+      }
+    }
+    return triggered;
   }
 
   private applyVlanTagsAndBuildSubnets(hosts: HostSummary[]): {
@@ -3198,6 +3461,8 @@ export class TrafficMonitorEngine {
         telegram: { ...this.notifications.telegram },
       },
       deviceAliases: { ...this.deviceAliases },
+      speedTestStatus: { ...this.speedTestStatus },
+      speedTestHistory: this.speedTestHistory.map((r) => ({ ...r })),
       serverConfig: { ...this.serverConfig },
       serverStats: { ...this.serverStats },
     };
@@ -3271,7 +3536,14 @@ export class TrafficMonitorEngine {
 
     for (const rule of this.rules) {
       if (!rule.enabled) continue;
-      if (rule.metric === 'agent_offline') continue;
+      if (
+        rule.metric === 'agent_offline' ||
+        rule.metric === 'speedtest_low_down_mbps' ||
+        rule.metric === 'speedtest_low_up_mbps' ||
+        rule.metric === 'speedtest_high_ping_ms'
+      ) {
+        continue;
+      }
 
       const lastFired = this.lastAlertFiredAt.get(rule.id) || 0;
       if (rule.metric !== 'new_device' && now - lastFired < 20_000) continue;

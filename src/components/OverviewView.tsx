@@ -19,6 +19,7 @@ import {
 import { DEFAULT_FEATURE_VISIBILITY } from '../lib/tablePreferences';
 import { ThroughputChart } from './ThroughputChart';
 import { ClientFlowDiagram } from './ClientFlowDiagram';
+import { SpeedTestPanel } from './SpeedTestPanel';
 import {
   selectFlowsForGraphView,
   type GraphFlowSelection,
@@ -45,6 +46,10 @@ interface OverviewViewProps {
   onSelectFilter: (query: string) => void;
   onViewAllFlows: () => void;
   onOpenHosts?: () => void;
+  onRunSpeedTest?: () => Promise<void>;
+  onCancelSpeedTest?: () => Promise<void>;
+  onClearSpeedTestHistory?: () => Promise<void>;
+  onUpdateSpeedTestSchedule?: (intervalMin: number) => Promise<void>;
 }
 
 export function OverviewView({
@@ -60,6 +65,10 @@ export function OverviewView({
   onSelectFilter,
   onViewAllFlows,
   onOpenHosts,
+  onRunSpeedTest,
+  onCancelSpeedTest,
+  onClearSpeedTestHistory,
+  onUpdateSpeedTestSchedule,
 }: OverviewViewProps) {
   const [hoveredGraphPoint, setHoveredGraphPoint] = useState<TrafficPoint | null>(null);
   const [inspectedGraphRange, setInspectedGraphRange] = useState<TimeRange | null>(null);
@@ -285,11 +294,11 @@ export function OverviewView({
         </button>
       </section>
 
-      {/* Primary Focal Anchor: Internet traffic Chart */}
+      {/* Primary Focal Anchor: Throughput Chart */}
       <section className="app-surface border rounded-2xl p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
-            <h2 className="font-display text-sm font-semibold">Internet traffic</h2>
+            <h2 className="font-display text-sm font-semibold">Throughput</h2>
             <p className="text-xs app-text-muted mt-0.5">
               Real-time download and upload throughput across the {timeWindow} window
               {activeAnalysis.status !== 'full' && (
@@ -400,6 +409,24 @@ export function OverviewView({
             onSelectFilter={onSelectFilter}
           />
         </section>
+      )}
+
+      {/* Compact Internet Speed Test Panel */}
+      {featureVisibility.speedTest && (
+        <SpeedTestPanel
+          status={snapshot.speedTestStatus || { state: 'idle', progressPct: 0 }}
+          history={snapshot.speedTestHistory || []}
+          ispName={snapshot.serverConfig.ispName}
+          ispMaxDownMbps={snapshot.serverConfig.ispMaxDownMbps}
+          ispMaxUpMbps={snapshot.serverConfig.ispMaxUpMbps}
+          scheduleIntervalMin={snapshot.serverConfig.speedTestScheduleIntervalMin || 0}
+          timeFormat={timeFormat}
+          theme={theme}
+          onRun={onRunSpeedTest || (async () => {})}
+          onCancel={onCancelSpeedTest || (async () => {})}
+          onClearHistory={onClearSpeedTestHistory || (async () => {})}
+          onChangeSchedule={onUpdateSpeedTestSchedule || (async () => {})}
+        />
       )}
 
       {/* Compact Two-Column Summary: Top Devices & Top Destinations */}

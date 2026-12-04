@@ -103,6 +103,11 @@ const SETTINGS_SECTIONS: Array<{
 
 const FEATURE_ITEMS: Array<{ key: keyof FeatureVisibility; label: string; desc: string }> = [
   { key: 'flows', label: 'Flows Diagram', desc: 'Live internet traffic flow paths on Home' },
+  {
+    key: 'speedTest',
+    label: 'Speed Test',
+    desc: 'Cloudflare HTTP speed test panel on Home',
+  },
   { key: 'topDevices', label: 'Top Devices', desc: 'Top active local clients card on Home' },
   {
     key: 'topDestinations',
@@ -143,6 +148,14 @@ const SERVICE_DISCOVERY_INTERVAL_OPTIONS: Array<{ value: number; label: string }
   { value: 300, label: 'Every 5 minutes' },
   { value: 600, label: 'Every 10 minutes' },
   { value: 1800, label: 'Every 30 minutes' },
+];
+
+const SPEED_TEST_SCHEDULE_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: 'Off (manual only)' },
+  { value: 60, label: 'Every 1 hour' },
+  { value: 360, label: 'Every 6 hours' },
+  { value: 720, label: 'Every 12 hours' },
+  { value: 1440, label: 'Every 24 hours' },
 ];
 
 function generateClientRandomToken(): string {
@@ -200,6 +213,9 @@ export function SettingsView({
   const [lanDnsServerError, setLanDnsServerError] = useState('');
   const [stripLanDomain, setStripLanDomain] = useState(serverConfig.stripLanDomain !== false);
   const [timeFormat, setTimeFormat] = useState<TimeFormat>(serverConfig.timeFormat || '12h');
+  const [speedTestScheduleIntervalMin, setSpeedTestScheduleIntervalMin] = useState(
+    serverConfig.speedTestScheduleIntervalMin || 0
+  );
   const [featureVisibility, setFeatureVisibility] = useState<FeatureVisibility>(() =>
     sanitizeFeatureVisibility(serverConfig.featureVisibility)
   );
@@ -239,6 +255,7 @@ export function SettingsView({
     lanDnsServer: serverConfig.lanDnsServer || '',
     stripLanDomain: serverConfig.stripLanDomain !== false,
     timeFormat: serverConfig.timeFormat || '12h',
+    speedTestScheduleIntervalMin: serverConfig.speedTestScheduleIntervalMin || 0,
     featureVisibility: sanitizeFeatureVisibility(serverConfig.featureVisibility),
   });
   const lastSyncedSigRef = useRef(serverConfigSignature);
@@ -257,6 +274,7 @@ export function SettingsView({
     setLanDnsServer(serverConfig.lanDnsServer || '');
     setStripLanDomain(serverConfig.stripLanDomain !== false);
     setTimeFormat(serverConfig.timeFormat || '12h');
+    setSpeedTestScheduleIntervalMin(serverConfig.speedTestScheduleIntervalMin || 0);
     setFeatureVisibility(sanitizeFeatureVisibility(serverConfig.featureVisibility));
   }, [serverConfigSignature, serverConfig]);
 
@@ -274,6 +292,7 @@ export function SettingsView({
         lanDnsServer,
         stripLanDomain,
         timeFormat,
+        speedTestScheduleIntervalMin,
         featureVisibility: sanitizeFeatureVisibility(featureVisibility),
       }),
     [
@@ -288,6 +307,7 @@ export function SettingsView({
       lanDnsServer,
       stripLanDomain,
       timeFormat,
+      speedTestScheduleIntervalMin,
       featureVisibility,
     ]
   );
@@ -308,6 +328,7 @@ export function SettingsView({
     setLanDnsServerError('');
     setStripLanDomain(serverConfig.stripLanDomain !== false);
     setTimeFormat(serverConfig.timeFormat || '12h');
+    setSpeedTestScheduleIntervalMin(serverConfig.speedTestScheduleIntervalMin || 0);
     setFeatureVisibility(sanitizeFeatureVisibility(serverConfig.featureVisibility));
   };
 
@@ -358,6 +379,7 @@ export function SettingsView({
         lanDnsServer: lanDnsCheck.value,
         stripLanDomain,
         timeFormat,
+        speedTestScheduleIntervalMin,
         featureVisibility,
       });
       setSavedNotice(
@@ -622,6 +644,43 @@ export function SettingsView({
                         {tf === '12h' ? '12-hour' : '24-hour'}
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                {/* Speed Test Auto-Schedule Row */}
+                <div className="px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="settings-speedtest-schedule-select"
+                      className="text-sm font-medium block"
+                    >
+                      Automatic Speed Test Schedule
+                    </label>
+                    <p className="text-xs app-text-muted mt-0.5">
+                      Periodically benchmarks WAN throughput via Cloudflare HTTP and evaluates
+                      speed test alert rules.
+                    </p>
+                  </div>
+                  <div className="relative w-44 shrink-0">
+                    <select
+                      id="settings-speedtest-schedule-select"
+                      data-testid="settings-speedtest-schedule-select"
+                      value={speedTestScheduleIntervalMin}
+                      onChange={(e) =>
+                        setSpeedTestScheduleIntervalMin(Number(e.target.value) || 0)
+                      }
+                      className="w-full h-9 appearance-none app-input border rounded-xl pl-3 pr-8 text-xs font-medium focus:outline-none focus:border-sky-500 cursor-pointer"
+                    >
+                      {SPEED_TEST_SCHEDULE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 app-text-muted"
+                      aria-hidden="true"
+                    />
                   </div>
                 </div>
 

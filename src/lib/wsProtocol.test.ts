@@ -403,3 +403,51 @@ test('wsProtocol syncs clientLinksTimestamp and bounded flowHistory for overview
   assert.equal(lastSample?.timestamp, T0 + 6_000);
   assert.ok((lastSample?.links.length ?? 0) > 0);
 });
+
+test('wsProtocol transmits speedTestStatus and speedTestHistory deltas incrementally', () => {
+  const engine = createSampleEngine();
+  const init = buildInitPayload(
+    engine.getSnapshot(),
+    engine.getRevisions(),
+    { tab: 'overview', subTab: 'list', visible: true },
+    T0 + 3_000
+  );
+
+  engine.setSpeedTestStatus({
+    state: 'running',
+    phase: 'download',
+    progressPct: 45,
+    liveDownloadMbps: 612.4,
+  });
+
+  const runningDelta = buildDeltaPayload(engine.getSnapshot(), engine.getRevisions(), init.state, {
+    now: T0 + 4_000,
+  });
+  assert.ok(runningDelta?.speedTestStatus);
+  assert.equal(runningDelta?.speedTestStatus?.progressPct, 45);
+  assert.equal(runningDelta?.speedTestHistory, undefined);
+
+  engine.recordSpeedTestResult({
+    timestamp: T0 + 8_000,
+    trigger: 'manual',
+    downloadMbps: 880,
+    uploadMbps: 185,
+    pingMs: 11.2,
+    jitterMs: 1.4,
+    serverLocation: 'Seattle (SEA)',
+  });
+
+  const completedDelta = buildDeltaPayload(engine.getSnapshot(), engine.getRevisions(), init.state, {
+    now: T0 + 8_000,
+  });
+  assert.equal(completedDelta?.speedTestStatus?.state, 'idle');
+  assert.equal(completedDelta?.speedTestHistory?.length, 1);
+
+  const synced = applyDashboardDelta(
+    applyDashboardDelta(init.payload, runningDelta!),
+    completedDelta!
+  );
+  assert.equal(synced.speedTestStatus.state, 'idle');
+  assert.equal(synced.speedTestHistory[0].serverLocation, 'Seattle (SEA)');
+});
+

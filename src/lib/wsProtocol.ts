@@ -13,6 +13,8 @@ import type {
   ProbeStatus,
   ServerConfig,
   ServerStats,
+  SpeedTestResult,
+  SpeedTestStatus,
   TopologyTelemetry,
   TrafficPoint,
 } from '../types/telemetry';
@@ -45,6 +47,8 @@ export interface SnapshotRevisions {
   alerts: number;
   notifications: number;
   deviceAliases: number;
+  speedTestStatus: number;
+  speedTestHistory: number;
   serverConfig: number;
   serverStats: number;
 }
@@ -68,6 +72,8 @@ export interface DashboardDelta {
   alerts?: AlertEvent[];
   notifications?: NotificationConfig;
   deviceAliases?: Record<string, DeviceAlias>;
+  speedTestStatus?: SpeedTestStatus;
+  speedTestHistory?: SpeedTestResult[];
   serverConfig?: ServerConfig;
   serverStats?: ServerStats;
 }
@@ -177,6 +183,8 @@ export function createInitialRevisions(): SnapshotRevisions {
     alerts: 0,
     notifications: 0,
     deviceAliases: 0,
+    speedTestStatus: 0,
+    speedTestHistory: 0,
     serverConfig: 0,
     serverStats: 0,
   };
@@ -389,6 +397,18 @@ export function buildDeltaPayload(
     hasChanges = true;
   }
 
+  if (revs.speedTestStatus !== state.sentRevs.speedTestStatus) {
+    delta.speedTestStatus = snapshot.speedTestStatus;
+    state.sentRevs.speedTestStatus = revs.speedTestStatus;
+    hasChanges = true;
+  }
+
+  if (revs.speedTestHistory !== state.sentRevs.speedTestHistory) {
+    delta.speedTestHistory = snapshot.speedTestHistory;
+    state.sentRevs.speedTestHistory = revs.speedTestHistory;
+    hasChanges = true;
+  }
+
   if (revs.serverConfig !== state.sentRevs.serverConfig) {
     delta.serverConfig = snapshot.serverConfig;
     state.sentRevs.serverConfig = revs.serverConfig;
@@ -539,6 +559,8 @@ export function applyDashboardDelta(
     alerts: delta.alerts ?? prev.alerts,
     notifications: delta.notifications ?? prev.notifications,
     deviceAliases: delta.deviceAliases ?? prev.deviceAliases,
+    speedTestStatus: delta.speedTestStatus ?? prev.speedTestStatus,
+    speedTestHistory: delta.speedTestHistory ?? prev.speedTestHistory,
     serverConfig: delta.serverConfig ?? prev.serverConfig,
     serverStats: delta.serverStats ?? prev.serverStats,
   };

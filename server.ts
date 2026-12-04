@@ -20,6 +20,7 @@ import {
 import { NotificationDispatcher } from './server/notifications';
 import { SatelliteSshPoller, validateSatelliteInput } from './server/satellitePoller';
 import { deployAndRestartRouterAgent } from './server/routerDeployer';
+import { runCloudflareSpeedTest, sanitizeSpeedTestScheduleMin } from './server/speedTest';
 import { toPublicSatelliteConfig } from './src/lib/topology';
 import {
   DEFAULT_FEATURE_VISIBILITY,
@@ -51,6 +52,7 @@ import type {
   PersistenceMode,
   ProbeSnapshot,
   SatelliteConfig,
+  SpeedTestTrigger,
   TimeFormat,
   VlanConfig,
 } from './src/types/telemetry';
@@ -126,6 +128,7 @@ async function startServer() {
   let initialIspName = DEFAULT_ISP_NAME;
   let initialIspMaxDownMbps = DEFAULT_ISP_MAX_DOWN_MBPS;
   let initialIspMaxUpMbps = DEFAULT_ISP_MAX_UP_MBPS;
+  let initialSpeedTestScheduleMin = 0;
   let initialTimeFormat: TimeFormat = DEFAULT_TIME_FORMAT;
   let initialVlans: VlanConfig[] = [];
   let initialTablePreferences = sanitizeTablePreferences(DEFAULT_TABLE_PREFERENCES);
@@ -226,6 +229,14 @@ async function startServer() {
     ) {
       initialIspMaxUpMbps = Math.round(savedUserConfig.ispMaxUpMbps);
     }
+    if (savedUserConfig.speedTestScheduleIntervalMin !== undefined) {
+      initialSpeedTestScheduleMin = sanitizeSpeedTestScheduleMin(
+        savedUserConfig.speedTestScheduleIntervalMin
+      );
+    }
+    if (Array.isArray(savedUserConfig.speedTestHistory)) {
+      engine.setSpeedTestHistory(savedUserConfig.speedTestHistory);
+    }
     if (savedUserConfig.timeFormat === '12h' || savedUserConfig.timeFormat === '24h') {
       initialTimeFormat = savedUserConfig.timeFormat;
     }
@@ -280,6 +291,7 @@ async function startServer() {
     ispName: initialIspName,
     ispMaxDownMbps: initialIspMaxDownMbps,
     ispMaxUpMbps: initialIspMaxUpMbps,
+    speedTestScheduleIntervalMin: initialSpeedTestScheduleMin,
     timeFormat: initialTimeFormat,
     vlans: initialVlans,
     tablePreferences: initialTablePreferences,
@@ -459,6 +471,8 @@ async function startServer() {
       ispName: snap.serverConfig.ispName,
       ispMaxDownMbps: snap.serverConfig.ispMaxDownMbps,
       ispMaxUpMbps: snap.serverConfig.ispMaxUpMbps,
+      speedTestScheduleIntervalMin: snap.serverConfig.speedTestScheduleIntervalMin,
+      speedTestHistory: snap.speedTestHistory,
       timeFormat: snap.serverConfig.timeFormat,
       vlans: snap.serverConfig.vlans || [],
       tablePreferences: snap.serverConfig.tablePreferences,
@@ -590,6 +604,110 @@ async function startServer() {
       void notifier.dispatchAlert(alert).catch(() => {});
     }
   };
+
+  let activeSpeedTestAbort: AbortController | null = null;
+  let speedTestScheduleTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastSpeedTestProgressBroadcastAt = 0;
+
+  const configureSpeedTestScheduler = () => {
+    if (speedTestScheduleTimer) {
+      clearTimeout(speedTestScheduleTimer);
+      speedTestScheduleTimer = null;
+    }
+    const intervalMin = sanitizeSpeedTestScheduleMin(
+      engine.getSnapshot().serverConfig.speedTestScheduleIntervalMin
+    );
+    if (intervalMin <= 0) {
+      engine.setSpeedTestStatus({ nextScheduledRunAt: undefined });
+      return;
+    }
+    const delayMs = intervalMin * 60_000;
+    const nextRunAt = Date.now() + delayMs;
+    engine.setSpeedTestStatus({ nextScheduledRunAt: nextRunAt });
+    speedTestScheduleTimer = setTimeout(() => {
+      speedTestScheduleTimer = null;
+      void executeSpeedTest('scheduled');
+    }, delayMs);
+    speedTestScheduleTimer.unref?.();
+  };
+
+  const executeSpeedTest = async (trigger: SpeedTestTrigger) => {
+    if (activeSpeedTestAbort) {
+      return engine.getSpeedTestStatus();
+    }
+    const controller = new AbortController();
+    activeSpeedTestAbort = controller;
+    lastSpeedTestProgressBroadcastAt = 0;
+
+    engine.setSpeedTestStatus({
+      state: 'running',
+      phase: 'latency',
+      progressPct: 2,
+      trigger,
+      startedAt: Date.now(),
+      liveDownloadMbps: undefined,
+      liveUploadMbps: undefined,
+      livePingMs: undefined,
+      lastError: undefined,
+    });
+    broadcastDashboardDelta(false);
+
+    try {
+      const result = await runCloudflareSpeedTest({
+        signal: controller.signal,
+        onProgress: (update) => {
+          if (controller.signal.aborted) return;
+          engine.setSpeedTestStatus({
+            state: 'running',
+            phase: update.phase,
+            progressPct: update.progressPct,
+            ...(update.livePingMs !== undefined ? { livePingMs: update.livePingMs } : {}),
+            ...(update.liveDownloadMbps !== undefined
+              ? { liveDownloadMbps: update.liveDownloadMbps }
+              : {}),
+            ...(update.liveUploadMbps !== undefined
+              ? { liveUploadMbps: update.liveUploadMbps }
+              : {}),
+            ...(update.serverLocation ? { serverLocation: update.serverLocation } : {}),
+          });
+          const now = Date.now();
+          if (now - lastSpeedTestProgressBroadcastAt >= 280) {
+            lastSpeedTestProgressBroadcastAt = now;
+            broadcastDashboardDelta(false);
+          }
+        },
+      });
+
+      const { newAlerts } = engine.recordSpeedTestResult({
+        trigger,
+        ...result,
+      });
+      configureSpeedTestScheduler();
+      persistUserConfig();
+      storage.saveState(engine.getExportableState(), true);
+      broadcastDashboardDelta(false);
+      dispatchAlertsAsync(newAlerts);
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        engine.setSpeedTestStatus({ state: 'idle' });
+      } else {
+        engine.setSpeedTestStatus({
+          state: 'error',
+          progressPct: 0,
+          lastError: err instanceof Error ? err.message : 'Speed test failed',
+        });
+      }
+      configureSpeedTestScheduler();
+      broadcastDashboardDelta(false);
+    } finally {
+      if (activeSpeedTestAbort === controller) {
+        activeSpeedTestAbort = null;
+      }
+    }
+    return engine.getSpeedTestStatus();
+  };
+
+  configureSpeedTestScheduler();
 
   const syncStatsAndPersist = () => {
     const rStats = rdnsCache.getStats();
@@ -958,6 +1076,10 @@ async function startServer() {
       Number.isFinite(rawUp) && rawUp >= 1 && rawUp <= 100_000
         ? Math.round(rawUp)
         : currentCfg.ispMaxUpMbps;
+    const nextSpeedTestScheduleMin =
+      body.speedTestScheduleIntervalMin !== undefined
+        ? sanitizeSpeedTestScheduleMin(body.speedTestScheduleIntervalMin)
+        : currentCfg.speedTestScheduleIntervalMin;
     const nextTablePreferences =
       body.tablePreferences !== undefined
         ? sanitizeTablePreferences(body.tablePreferences, currentCfg.tablePreferences)
@@ -1064,11 +1186,15 @@ async function startServer() {
       ispName: nextIspName,
       ispMaxDownMbps: nextIspMaxDownMbps,
       ispMaxUpMbps: nextIspMaxUpMbps,
+      speedTestScheduleIntervalMin: nextSpeedTestScheduleMin,
       timeFormat: nextTimeFormat,
       vlans: nextVlans,
       tablePreferences: nextTablePreferences,
       featureVisibility: nextFeatureVisibility,
     });
+    if (nextSpeedTestScheduleMin !== currentCfg.speedTestScheduleIntervalMin) {
+      configureSpeedTestScheduler();
+    }
     if (lanResolver.getConfig().enabled) {
       lanResolver.prefetchIps(engine.getSnapshot().hosts.map((h) => h.ip));
     }
@@ -1333,6 +1459,42 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/speedtest/run', (_req, res) => {
+    if (activeSpeedTestAbort) {
+      res.json({
+        ok: true,
+        alreadyRunning: true,
+        status: engine.getSpeedTestStatus(),
+      });
+      return;
+    }
+    void executeSpeedTest('manual');
+    res.json({
+      ok: true,
+      started: true,
+      status: engine.getSpeedTestStatus(),
+    });
+  });
+
+  app.post('/api/speedtest/cancel', (_req, res) => {
+    if (activeSpeedTestAbort) {
+      activeSpeedTestAbort.abort();
+      activeSpeedTestAbort = null;
+    }
+    const status = engine.setSpeedTestStatus({ state: 'idle' });
+    configureSpeedTestScheduler();
+    broadcastDashboardDelta(false);
+    res.json({ ok: true, status });
+  });
+
+  app.delete('/api/speedtest/history', (_req, res) => {
+    engine.clearSpeedTestHistory();
+    persistUserConfig();
+    storage.saveState(engine.getExportableState(), true);
+    broadcastDashboardDelta(false);
+    res.json({ ok: true, snapshot: engine.getSnapshot() });
+  });
+
   app.get('/api/export/flows.csv', (_req, res) => {
     const csv = exportFlowsToCsv(engine.getSnapshot().flows);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -1402,6 +1564,8 @@ async function startServer() {
   process.on('SIGTERM', () => {
     if (simTimer) clearInterval(simTimer);
     if (telemetryBroadcastTimer) clearTimeout(telemetryBroadcastTimer);
+    if (speedTestScheduleTimer) clearTimeout(speedTestScheduleTimer);
+    if (activeSpeedTestAbort) activeSpeedTestAbort.abort();
     clearInterval(wanPingTimer);
     satellitePoller.stopAll();
     serviceDiscovery.stop();

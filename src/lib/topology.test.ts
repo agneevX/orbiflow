@@ -305,6 +305,8 @@ function makeSnapshot(): DashboardSnapshot {
       },
     },
     deviceAliases: {},
+    speedTestStatus: { state: 'idle', progressPct: 0 },
+    speedTestHistory: [],
     serverConfig: {
       probeToken: 'tok',
       persistenceMode: 'memory',
@@ -325,6 +327,7 @@ function makeSnapshot(): DashboardSnapshot {
       ispName: 'Fiber 1G',
       ispMaxDownMbps: 1000,
       ispMaxUpMbps: 200,
+      speedTestScheduleIntervalMin: 0,
       tablePreferences: DEFAULT_TABLE_PREFERENCES,
       featureVisibility: DEFAULT_FEATURE_VISIBILITY,
     },

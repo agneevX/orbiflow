@@ -765,6 +765,52 @@ export default function App() {
     return res.json().catch(() => ({ ok: false, error: 'Unable to parse server response' }));
   };
 
+  const handleRunSpeedTest = async () => {
+    const res = await fetch('/api/speedtest/run', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data?.status) {
+        if (latestSnapshotRef.current) {
+          latestSnapshotRef.current = {
+            ...latestSnapshotRef.current,
+            speedTestStatus: data.status,
+          };
+        }
+        setSnapshot((prev) => (prev ? { ...prev, speedTestStatus: data.status } : prev));
+      }
+    }
+  };
+
+  const handleCancelSpeedTest = async () => {
+    const res = await fetch('/api/speedtest/cancel', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data?.status) {
+        if (latestSnapshotRef.current) {
+          latestSnapshotRef.current = {
+            ...latestSnapshotRef.current,
+            speedTestStatus: data.status,
+          };
+        }
+        setSnapshot((prev) => (prev ? { ...prev, speedTestStatus: data.status } : prev));
+      }
+    }
+  };
+
+  const handleClearSpeedTestHistory = async () => {
+    const res = await fetch('/api/speedtest/history', { method: 'DELETE' });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data?.snapshot) {
+        applyUserSnapshot(data.snapshot);
+      }
+    }
+  };
+
+  const handleUpdateSpeedTestSchedule = async (intervalMin: number) => {
+    await handleSaveSettings({ speedTestScheduleIntervalMin: intervalMin });
+  };
+
   const [nowTick, setNowTick] = useState(() => Date.now());
   const lastSampleClockRef = useRef<{ sampleTs: number; receivedAt: number }>({
     sampleTs: 0,
@@ -895,6 +941,10 @@ export default function App() {
                   navigate('map', 'list', '');
                 }
               }}
+              onRunSpeedTest={handleRunSpeedTest}
+              onCancelSpeedTest={handleCancelSpeedTest}
+              onClearSpeedTestHistory={handleClearSpeedTestHistory}
+              onUpdateSpeedTestSchedule={handleUpdateSpeedTestSchedule}
             />
           )}
 

@@ -787,7 +787,7 @@ export function ThroughputChart({
           onTouchEnd={handleTouchEnd}
           style={{ width: '100%', height: `${height}px` }}
           className="block cursor-crosshair select-none touch-pan-y"
-          aria-label="Internet traffic history chart"
+          aria-label="Throughput history chart"
         />
 
         {hoverInfo && (

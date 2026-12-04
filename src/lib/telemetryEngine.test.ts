@@ -2019,6 +2019,68 @@ test('TrafficMonitorEngine tags Orbi satellites and main router in Devices and t
   assert.equal(speakerDisabled?.serviceProtocol, undefined);
 });
 
+test('TrafficMonitorEngine records speed test results, compares against ISP plan, and evaluates speed test alert rules', () => {
+  const engine = new TrafficMonitorEngine();
+  engine.updateServerConfig({
+    ispMaxDownMbps: 1000,
+    ispMaxUpMbps: 200,
+    speedTestScheduleIntervalMin: 360,
+  });
+
+  // Enable speed test alert rules
+  const updatedRules = engine.getSnapshot().rules.map((r) => {
+    if (r.metric === 'speedtest_low_down_mbps') return { ...r, threshold: 500, enabled: true };
+    if (r.metric === 'speedtest_low_up_mbps') return { ...r, threshold: 100, enabled: true };
+    if (r.metric === 'speedtest_high_ping_ms') return { ...r, threshold: 40, enabled: true };
+    return r;
+  });
+  engine.updateRules(updatedRules);
+
+  // Regular snapshot ingest must NOT trigger speed test alert rules
+  const tick1 = engine.ingest({
+    probeId: 'router-wan',
+    timestamp: 1_760_000_000_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 1000, txBytes: 500 },
+    arp: [],
+    flows: [],
+  });
+  assert.equal(
+    tick1.newAlerts.some((a) => a.ruleId.startsWith('rule-speedtest-')),
+    false
+  );
+
+  // Record degraded speed test -> calculates ISP plan % and fires matching speed test alerts
+  const { result, newAlerts } = engine.recordSpeedTestResult({
+    timestamp: 1_760_000_010_000,
+    trigger: 'scheduled',
+    downloadMbps: 420.5,
+    uploadMbps: 50,
+    pingMs: 65.2,
+    jitterMs: 8.4,
+    serverLocation: 'San Jose (SJC)',
+  });
+
+  assert.equal(result.downPlanPct, 42);
+  assert.equal(result.upPlanPct, 25);
+  assert.equal(result.ispMaxDownMbps, 1000);
+  assert.equal(result.ispMaxUpMbps, 200);
+  assert.equal(result.trigger, 'scheduled');
+  assert.equal(newAlerts.length, 3);
+  assert.equal(newAlerts.find((a) => a.ruleId === 'rule-speedtest-low-up')?.severity, 'critical');
+  assert.equal(newAlerts.find((a) => a.ruleId === 'rule-speedtest-high-ping')?.severity, 'critical');
+
+  // Verify snapshot & exportable state include speed test history, and clear works cleanly
+  const snap = engine.getSnapshot();
+  assert.equal(snap.speedTestHistory.length, 1);
+  assert.equal(snap.speedTestStatus.state, 'idle');
+  assert.equal(engine.getExportableState().speedTestHistory.length, 1);
+
+  engine.clearSpeedTestHistory();
+  assert.equal(engine.getSnapshot().speedTestHistory.length, 0);
+});
+
+
 
 
 

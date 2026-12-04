@@ -39,6 +39,7 @@ export const DEFAULT_TABLE_PREFERENCES: TablePreferences = {
 
 export const DEFAULT_FEATURE_VISIBILITY: FeatureVisibility = {
   flows: true,
+  speedTest: true,
   topDevices: true,
   topDestinations: true,
   trafficMap: true,
@@ -131,6 +132,7 @@ export function sanitizeFeatureVisibility(
     input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
   return {
     flows: pickBool(src, 'flows', base.flows),
+    speedTest: pickBool(src, 'speedTest', base.speedTest),
     topDevices: pickBool(src, 'topDevices', base.topDevices),
     topDestinations: pickBool(src, 'topDestinations', base.topDestinations),
     trafficMap: pickBool(src, 'trafficMap', base.trafficMap),

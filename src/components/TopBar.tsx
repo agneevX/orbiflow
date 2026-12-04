@@ -132,7 +132,7 @@ export function TopBar({
     routerLoadPct >= 80 ? '#ef4444' : routerLoadPct >= 60 ? '#f59e0b' : theme.txColor;
 
   return (
-    <header className="sticky top-0 z-30 h-14 sm:h-16 app-topbar border-b px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
+    <header className="sticky top-0 z-30 h-14 sm:h-16 app-topbar px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
       {/* Left: Mobile Menu + Page Title */}
       <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
         <button
@@ -143,7 +143,7 @@ export function TopBar({
         >
           <PanelLeft className="h-4 w-4 sm:h-[18px] sm:w-[18px]" strokeWidth={1.85} aria-hidden="true" />
         </button>
-        <h1 className="font-display text-sm sm:text-base font-bold tracking-tight truncate max-w-[92px] sm:max-w-[150px] md:max-w-none">
+        <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight truncate max-w-[115px] sm:max-w-[180px] md:max-w-none">
           {TAB_TITLES[activeTab]}
         </h1>
       </div>

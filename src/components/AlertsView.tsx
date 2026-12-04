@@ -37,6 +37,7 @@ const METRIC_META: Record<
   AlertMetric,
   {
     unit: string;
+    direction?: 'above' | 'below';
     eventOnly?: boolean;
     description?: string;
     step?: number;
@@ -63,6 +64,9 @@ const METRIC_META: Record<
   },
   router_high_load: { unit: '1m load avg', step: 0.1, min: 0.1, max: 100 },
   router_high_mem: { unit: '% RAM', min: 1, max: 100 },
+  speedtest_low_down_mbps: { unit: 'Mbps', direction: 'below', min: 1, max: 100000 },
+  speedtest_low_up_mbps: { unit: 'Mbps', direction: 'below', min: 1, max: 100000 },
+  speedtest_high_ping_ms: { unit: 'ms', direction: 'above', min: 1, max: 5000 },
 };
 
 export function AlertsView({
@@ -180,7 +184,7 @@ export function AlertsView({
             <div>
               <h2 className="font-display text-sm font-semibold">Alert Rules</h2>
               <p className="text-xs app-text-muted mt-0.5">
-                Evaluated server-side on every incoming snapshot
+                Evaluated server-side on snapshots &amp; completed speed tests
               </p>
             </div>
             {savedRulesNote && (
@@ -220,7 +224,7 @@ export function AlertsView({
                         htmlFor={`rule-threshold-${rule.id}`}
                         className="text-xs app-text-muted whitespace-nowrap"
                       >
-                        Trigger above
+                        {meta.direction === 'below' ? 'Trigger below' : 'Trigger above'}
                       </label>
                       <input
                         id={`rule-threshold-${rule.id}`}
