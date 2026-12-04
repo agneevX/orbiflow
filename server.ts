@@ -1502,6 +1502,8 @@ async function startServer() {
     res.send(csv);
   });
 
+  let viteDevServer: { close: () => Promise<void> } | null = null;
+
   if (IS_DEV) {
     const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
@@ -1538,6 +1540,7 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    viteDevServer = vite;
     app.use(vite.middlewares);
   } else {
     app.use(express.static(DIST_PATH));
@@ -1561,7 +1564,10 @@ async function startServer() {
     }
   });
 
-  process.on('SIGTERM', () => {
+  let shuttingDown = false;
+  const gracefulShutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     if (simTimer) clearInterval(simTimer);
     if (telemetryBroadcastTimer) clearTimeout(telemetryBroadcastTimer);
     if (speedTestScheduleTimer) clearTimeout(speedTestScheduleTimer);
@@ -1571,8 +1577,33 @@ async function startServer() {
     serviceDiscovery.stop();
     persistUserConfig();
     storage.saveState(engine.getExportableState(), true);
-    server.close();
-  });
+
+    for (const client of dashboardWss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    for (const client of ingestWss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    dashboardWss.close();
+    ingestWss.close();
+    void viteDevServer?.close().catch(() => {});
+    server.closeAllConnections?.();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 500).unref();
+  };
+
+  process.on('SIGTERM', gracefulShutdown);
+  process.on('SIGINT', gracefulShutdown);
 }
 
 startServer().catch((err) => {
