@@ -21,7 +21,11 @@ import {
 import { NotificationDispatcher } from './server/notifications';
 import { SatelliteSshPoller, validateSatelliteInput } from './server/satellitePoller';
 import { deployAndRestartRouterAgent } from './server/routerDeployer';
-import { runCloudflareSpeedTest, sanitizeSpeedTestScheduleMin } from './server/speedTest';
+import {
+  runCloudflareSpeedTest,
+  sanitizeSpeedTestMode,
+  sanitizeSpeedTestScheduleMin,
+} from './server/speedTest';
 import { toPublicSatelliteConfig } from './src/lib/topology';
 import {
   DEFAULT_FEATURE_VISIBILITY,
@@ -55,6 +59,7 @@ import type {
   PersistenceMode,
   ProbeSnapshot,
   SatelliteConfig,
+  SpeedTestMode,
   SpeedTestTrigger,
   TimeFormat,
   VlanConfig,
@@ -657,10 +662,11 @@ async function startServer() {
     speedTestScheduleTimer.unref?.();
   };
 
-  const executeSpeedTest = async (trigger: SpeedTestTrigger) => {
+  const executeSpeedTest = async (trigger: SpeedTestTrigger, requestedMode?: SpeedTestMode) => {
     if (activeSpeedTestAbort) {
       return engine.getSpeedTestStatus();
     }
+    const mode = sanitizeSpeedTestMode(requestedMode);
     const controller = new AbortController();
     activeSpeedTestAbort = controller;
     lastSpeedTestProgressBroadcastAt = 0;
@@ -668,31 +674,46 @@ async function startServer() {
     engine.setSpeedTestStatus({
       state: 'running',
       phase: 'latency',
+      mode,
+      activeStreamMode: undefined,
       progressPct: 2,
       trigger,
       startedAt: Date.now(),
       liveDownloadMbps: undefined,
+      liveSingleDownloadMbps: undefined,
       liveUploadMbps: undefined,
+      liveSingleUploadMbps: undefined,
       livePingMs: undefined,
+      liveJitterMs: undefined,
       lastError: undefined,
     });
     broadcastDashboardDelta(false);
 
     try {
       const result = await runCloudflareSpeedTest({
+        mode,
         signal: controller.signal,
         onProgress: (update) => {
           if (controller.signal.aborted) return;
           engine.setSpeedTestStatus({
             state: 'running',
             phase: update.phase,
+            mode: update.mode ?? mode,
+            activeStreamMode: update.activeStreamMode,
             progressPct: update.progressPct,
             ...(update.livePingMs !== undefined ? { livePingMs: update.livePingMs } : {}),
+            ...(update.liveJitterMs !== undefined ? { liveJitterMs: update.liveJitterMs } : {}),
             ...(update.liveDownloadMbps !== undefined
               ? { liveDownloadMbps: update.liveDownloadMbps }
               : {}),
+            ...(update.liveSingleDownloadMbps !== undefined
+              ? { liveSingleDownloadMbps: update.liveSingleDownloadMbps }
+              : {}),
             ...(update.liveUploadMbps !== undefined
               ? { liveUploadMbps: update.liveUploadMbps }
+              : {}),
+            ...(update.liveSingleUploadMbps !== undefined
+              ? { liveSingleUploadMbps: update.liveSingleUploadMbps }
               : {}),
             ...(update.serverLocation ? { serverLocation: update.serverLocation } : {}),
           });
@@ -1512,7 +1533,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/speedtest/run', (_req, res) => {
+  app.post('/api/speedtest/run', (req, res) => {
     if (activeSpeedTestAbort) {
       res.json({
         ok: true,
@@ -1521,7 +1542,8 @@ async function startServer() {
       });
       return;
     }
-    void executeSpeedTest('manual');
+    const mode = sanitizeSpeedTestMode(req.body?.mode);
+    void executeSpeedTest('manual', mode);
     res.json({
       ok: true,
       started: true,

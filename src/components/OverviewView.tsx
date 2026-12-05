@@ -5,6 +5,7 @@ import type {
   DashboardSnapshot,
   FeatureVisibility,
   HostSummary,
+  SpeedTestMode,
   TimeFormat,
   TimeWindow,
   TrafficPoint,
@@ -46,7 +47,7 @@ interface OverviewViewProps {
   onSelectFilter: (query: string) => void;
   onViewAllFlows: () => void;
   onOpenHosts?: () => void;
-  onRunSpeedTest?: () => Promise<void>;
+  onRunSpeedTest?: (mode?: SpeedTestMode) => Promise<void>;
   onCancelSpeedTest?: () => Promise<void>;
   onClearSpeedTestHistory?: () => Promise<void>;
   onUpdateSpeedTestSchedule?: (intervalMin: number) => Promise<void>;

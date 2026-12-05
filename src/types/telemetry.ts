@@ -483,16 +483,23 @@ export interface FeatureVisibility {
 export type SpeedTestPhase = 'latency' | 'download' | 'upload';
 export type SpeedTestState = 'idle' | 'running' | 'error';
 export type SpeedTestTrigger = 'manual' | 'scheduled';
+export type SpeedTestMode = 'both' | 'multi' | 'single';
+export type SpeedTestStreamMode = 'multi' | 'single';
 
 export interface SpeedTestStatus {
   state: SpeedTestState;
   phase?: SpeedTestPhase;
+  mode?: SpeedTestMode;
+  activeStreamMode?: SpeedTestStreamMode;
   progressPct: number;
   trigger?: SpeedTestTrigger;
   startedAt?: number;
   liveDownloadMbps?: number;
+  liveSingleDownloadMbps?: number;
   liveUploadMbps?: number;
+  liveSingleUploadMbps?: number;
   livePingMs?: number;
+  liveJitterMs?: number;
   serverLocation?: string;
   nextScheduledRunAt?: number;
   lastError?: string;
@@ -502,8 +509,12 @@ export interface SpeedTestResult {
   id: string;
   timestamp: number;
   trigger: SpeedTestTrigger;
+  mode?: SpeedTestMode;
   downloadMbps: number;
   uploadMbps: number;
+  singleDownloadMbps?: number;
+  singleUploadMbps?: number;
+  multiStreams?: number;
   pingMs: number;
   jitterMs: number;
   serverLocation?: string;

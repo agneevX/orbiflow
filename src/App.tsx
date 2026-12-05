@@ -49,6 +49,7 @@ import type {
   HostSummary,
   NotificationConfig,
   ServerConfig,
+  SpeedTestMode,
   TablePreferences,
   TimeWindow,
 } from './types/telemetry';
@@ -774,8 +775,12 @@ export default function App() {
     return res.json().catch(() => ({ ok: false, error: 'Unable to parse server response' }));
   };
 
-  const handleRunSpeedTest = async () => {
-    const res = await fetch('/api/speedtest/run', { method: 'POST' });
+  const handleRunSpeedTest = async (mode: SpeedTestMode = 'both') => {
+    const res = await fetch('/api/speedtest/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
     if (res.ok) {
       const data = await res.json().catch(() => null);
       if (data?.status) {

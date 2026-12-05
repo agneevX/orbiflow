@@ -25,6 +25,7 @@ import type {
   SatelliteTelemetry,
   ServerConfig,
   ServerStats,
+  SpeedTestMode,
   SpeedTestResult,
   SpeedTestStatus,
   SpeedTestTrigger,
@@ -1320,11 +1321,16 @@ export class TrafficMonitorEngine {
     };
     if (next.state === 'idle') {
       delete next.phase;
+      delete next.mode;
+      delete next.activeStreamMode;
       delete next.trigger;
       delete next.startedAt;
       delete next.liveDownloadMbps;
+      delete next.liveSingleDownloadMbps;
       delete next.liveUploadMbps;
+      delete next.liveSingleUploadMbps;
       delete next.livePingMs;
+      delete next.liveJitterMs;
       delete next.lastError;
       next.progressPct = 0;
     }
@@ -1358,12 +1364,32 @@ export class TrafficMonitorEngine {
       const planUp = Math.max(1, Number(item.ispMaxUpMbps) || this.serverConfig.ispMaxUpMbps || 200);
       const downMbps = Math.max(0, Number(item.downloadMbps));
       const upMbps = Math.max(0, Number(item.uploadMbps));
+      const mode: SpeedTestMode | undefined =
+        item.mode === 'both' || item.mode === 'multi' || item.mode === 'single'
+          ? item.mode
+          : undefined;
+      const singleDown =
+        typeof item.singleDownloadMbps === 'number' && Number.isFinite(item.singleDownloadMbps)
+          ? Number(Math.max(0, item.singleDownloadMbps).toFixed(1))
+          : undefined;
+      const singleUp =
+        typeof item.singleUploadMbps === 'number' && Number.isFinite(item.singleUploadMbps)
+          ? Number(Math.max(0, item.singleUploadMbps).toFixed(1))
+          : undefined;
+      const multiStreams =
+        typeof item.multiStreams === 'number' && Number.isFinite(item.multiStreams) && item.multiStreams > 0
+          ? Math.round(item.multiStreams)
+          : undefined;
       clean.push({
         id: item.id,
         timestamp: item.timestamp,
         trigger: item.trigger === 'scheduled' ? 'scheduled' : 'manual',
+        ...(mode ? { mode } : {}),
         downloadMbps: Number(downMbps.toFixed(1)),
         uploadMbps: Number(upMbps.toFixed(1)),
+        ...(singleDown !== undefined ? { singleDownloadMbps: singleDown } : {}),
+        ...(singleUp !== undefined ? { singleUploadMbps: singleUp } : {}),
+        ...(multiStreams !== undefined ? { multiStreams } : {}),
         pingMs: Number(Math.max(0, Number(item.pingMs)).toFixed(1)),
         jitterMs: Number(Math.max(0, Number(item.jitterMs) || 0).toFixed(1)),
         ...(typeof item.serverLocation === 'string' && item.serverLocation.trim()
@@ -1403,8 +1429,12 @@ export class TrafficMonitorEngine {
   public recordSpeedTestResult(input: {
     timestamp?: number;
     trigger: SpeedTestTrigger;
+    mode?: SpeedTestMode;
     downloadMbps: number;
     uploadMbps: number;
+    singleDownloadMbps?: number;
+    singleUploadMbps?: number;
+    multiStreams?: number;
     pingMs: number;
     jitterMs: number;
     serverLocation?: string;
@@ -1417,14 +1447,34 @@ export class TrafficMonitorEngine {
     const planUp = Math.max(1, this.serverConfig.ispMaxUpMbps || 200);
     const downloadMbps = Number(Math.max(0, input.downloadMbps).toFixed(1));
     const uploadMbps = Number(Math.max(0, input.uploadMbps).toFixed(1));
+    const singleDownloadMbps =
+      typeof input.singleDownloadMbps === 'number' && Number.isFinite(input.singleDownloadMbps)
+        ? Number(Math.max(0, input.singleDownloadMbps).toFixed(1))
+        : undefined;
+    const singleUploadMbps =
+      typeof input.singleUploadMbps === 'number' && Number.isFinite(input.singleUploadMbps)
+        ? Number(Math.max(0, input.singleUploadMbps).toFixed(1))
+        : undefined;
+    const multiStreams =
+      typeof input.multiStreams === 'number' && Number.isFinite(input.multiStreams) && input.multiStreams > 0
+        ? Math.round(input.multiStreams)
+        : undefined;
+    const mode: SpeedTestMode | undefined =
+      input.mode === 'both' || input.mode === 'multi' || input.mode === 'single'
+        ? input.mode
+        : undefined;
     const pingMs = Number(Math.max(0, input.pingMs).toFixed(1));
     const jitterMs = Number(Math.max(0, input.jitterMs).toFixed(1));
     const result: SpeedTestResult = {
       id: `st-${ts}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: ts,
       trigger: input.trigger === 'scheduled' ? 'scheduled' : 'manual',
+      ...(mode ? { mode } : {}),
       downloadMbps,
       uploadMbps,
+      ...(singleDownloadMbps !== undefined ? { singleDownloadMbps } : {}),
+      ...(singleUploadMbps !== undefined ? { singleUploadMbps } : {}),
+      ...(multiStreams !== undefined ? { multiStreams } : {}),
       pingMs,
       jitterMs,
       ...(input.serverLocation ? { serverLocation: input.serverLocation } : {}),

@@ -15,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  SpeedTestMode,
   SpeedTestPhase,
   SpeedTestResult,
   SpeedTestStatus,
@@ -32,11 +33,19 @@ interface SpeedTestPanelProps {
   scheduleIntervalMin: number;
   timeFormat: TimeFormat;
   theme: ThemePalette;
-  onRun: () => Promise<void>;
+  onRun: (mode?: SpeedTestMode) => Promise<void>;
   onCancel: () => Promise<void>;
   onClearHistory: () => Promise<void>;
   onChangeSchedule: (intervalMin: number) => Promise<void>;
 }
+
+const SPEED_TEST_MODE_STORAGE_KEY = 'orbiflow:speedTestMode';
+
+const MODE_OPTIONS: Array<{ value: SpeedTestMode; label: string; title: string }> = [
+  { value: 'both', label: 'Both', title: 'Run both multi-stream (8x) and single-stream (1x) tests' },
+  { value: 'multi', label: 'Multi', title: 'Run multi-stream (8x) throughput test only' },
+  { value: 'single', label: 'Single', title: 'Run single-stream (1x) throughput test only' },
+];
 
 const SCHEDULE_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 0, label: 'Schedule: Off' },
@@ -51,6 +60,32 @@ const PHASES: Array<{ id: SpeedTestPhase; label: string }> = [
   { id: 'download', label: 'Download' },
   { id: 'upload', label: 'Upload' },
 ];
+
+function loadInitialMode(): SpeedTestMode {
+  if (typeof window === 'undefined') return 'both';
+  try {
+    const saved = window.localStorage.getItem(SPEED_TEST_MODE_STORAGE_KEY);
+    if (saved === 'both' || saved === 'multi' || saved === 'single') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'both';
+}
+
+function formatModeLabel(mode: SpeedTestMode | undefined, multiStreams?: number): string {
+  const streams = multiStreams && multiStreams > 1 ? multiStreams : 8;
+  if (mode === 'single') return 'Single (1x)';
+  if (mode === 'multi') return `Multi (${streams}x)`;
+  if (mode === 'both') return `Multi (${streams}x) + Single`;
+  return 'Multi';
+}
+
+function formatModeShort(mode: SpeedTestMode | undefined): string {
+  if (mode === 'single') return 'Single';
+  if (mode === 'multi') return 'Multi';
+  if (mode === 'both') return 'Both';
+  return 'Multi';
+}
 
 function classifyPlanDelivery(pct: number): {
   label: 'Nominal' | 'Below Plan' | 'Degraded';
@@ -106,6 +141,7 @@ export function SpeedTestPanel({
   onClearHistory,
   onChangeSchedule,
 }: SpeedTestPanelProps) {
+  const [selectedMode, setSelectedMode] = useState<SpeedTestMode>(loadInitialMode);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<'run' | 'cancel' | 'clear' | 'schedule' | null>(null);
 
@@ -163,10 +199,19 @@ export function SpeedTestPanel({
     };
   }, [history, ispMaxDownMbps]);
 
+  const handleSelectMode = (mode: SpeedTestMode) => {
+    setSelectedMode(mode);
+    try {
+      window.localStorage.setItem(SPEED_TEST_MODE_STORAGE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const handleRun = async () => {
     setPendingAction('run');
     try {
-      await onRun();
+      await onRun(selectedMode);
     } finally {
       setPendingAction(null);
     }
@@ -200,6 +245,19 @@ export function SpeedTestPanel({
     }
   };
 
+  const runningMode = status.mode ?? selectedMode;
+  const activeStreamSuffix =
+    status.activeStreamMode === 'single'
+      ? ' · 1x'
+      : status.activeStreamMode === 'multi'
+        ? ' · 8x'
+        : '';
+
+  const latestStreamsLabel =
+    latest?.mode === 'single'
+      ? '1x'
+      : `${latest?.multiStreams && latest.multiStreams > 1 ? latest.multiStreams : 8}x`;
+
   return (
     <section
       aria-label="Internet Speed Test"
@@ -219,7 +277,7 @@ export function SpeedTestPanel({
           >
             {isRunning ? (
               <>
-                Testing via Cloudflare HTTP
+                Testing via Cloudflare ({formatModeLabel(runningMode)})
                 {status.serverLocation ? ` · ${status.serverLocation}` : ''}
                 {status.trigger === 'scheduled' ? ' · Scheduled' : ''}
               </>
@@ -228,12 +286,14 @@ export function SpeedTestPanel({
                 {formatTimestamp(latest.timestamp, true, false, timeFormat)}
                 {latest.serverLocation ? ` · ${latest.serverLocation}` : ''}
                 {' · '}
+                {formatModeLabel(latest.mode, latest.multiStreams)}
+                {' · '}
                 {latest.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}
                 {nextRunText ? ` · ${nextRunText}` : ''}
               </>
             ) : (
               <>
-                Cloudflare HTTP benchmark vs {ispName || 'ISP'} plan ({ispMaxDownMbps} / {ispMaxUpMbps} Mbps)
+                Cloudflare benchmark vs {ispName || 'ISP'} plan ({ispMaxDownMbps} / {ispMaxUpMbps} Mbps)
                 {nextRunText ? ` · ${nextRunText}` : ''}
               </>
             )}
@@ -241,6 +301,36 @@ export function SpeedTestPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Stream Mode Segmented Control */}
+          <div
+            role="group"
+            aria-label="Speed test stream mode"
+            data-testid="speed-test-mode-group"
+            className="inline-flex items-center h-8 app-input border rounded-xl p-0.5"
+          >
+            {MODE_OPTIONS.map((opt) => {
+              const active = selectedMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  title={opt.title}
+                  aria-pressed={active}
+                  disabled={isRunning}
+                  data-testid={`speed-test-mode-${opt.value}`}
+                  onClick={() => handleSelectMode(opt.value)}
+                  className={`h-full px-2.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap disabled:opacity-55 ${
+                    active
+                      ? 'bg-sky-500/15 text-sky-500 font-semibold'
+                      : 'app-text-muted hover:text-current'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="relative">
             <Clock
               className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 app-text-muted"
@@ -330,6 +420,10 @@ export function SpeedTestPanel({
                 const activeIdx = PHASES.findIndex((p) => p.id === (status.phase || 'latency'));
                 const isDone = idx < activeIdx;
                 const isActive = idx === activeIdx;
+                const phaseLabel =
+                  isActive && step.id !== 'latency' && activeStreamSuffix
+                    ? `${step.label}${activeStreamSuffix}`
+                    : step.label;
                 return (
                   <span
                     key={step.id}
@@ -348,19 +442,40 @@ export function SpeedTestPanel({
                     ) : (
                       <span className="h-1.5 w-1.5 rounded-full bg-current opacity-50" />
                     )}
-                    <span>{step.label}</span>
+                    <span>{phaseLabel}</span>
                   </span>
                 );
               })}
             </div>
 
             <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums app-text-secondary">
-              {status.livePingMs !== undefined && <span>Ping {status.livePingMs} ms</span>}
+              {status.livePingMs !== undefined && (
+                <span>
+                  Ping {status.livePingMs} ms
+                  {status.liveJitterMs !== undefined ? ` / ±${status.liveJitterMs} ms` : ''}
+                </span>
+              )}
               {status.liveDownloadMbps !== undefined && (
-                <span>↓ {formatMbpsReadout(status.liveDownloadMbps)}</span>
+                <span>
+                  ↓ {runningMode === 'single' ? '1x ' : runningMode === 'both' ? '8x ' : ''}
+                  {formatMbpsReadout(status.liveDownloadMbps)}
+                </span>
+              )}
+              {status.liveSingleDownloadMbps !== undefined && runningMode === 'both' && (
+                <span className="app-text-muted">
+                  1x {formatMbpsReadout(status.liveSingleDownloadMbps)}
+                </span>
               )}
               {status.liveUploadMbps !== undefined && (
-                <span>↑ {formatMbpsReadout(status.liveUploadMbps)}</span>
+                <span>
+                  ↑ {runningMode === 'single' ? '1x ' : runningMode === 'both' ? '8x ' : ''}
+                  {formatMbpsReadout(status.liveUploadMbps)}
+                </span>
+              )}
+              {status.liveSingleUploadMbps !== undefined && runningMode === 'both' && (
+                <span className="app-text-muted">
+                  1x {formatMbpsReadout(status.liveSingleUploadMbps)}
+                </span>
               )}
               <span className="app-text-muted">{status.progressPct}%</span>
             </div>
@@ -405,14 +520,26 @@ export function SpeedTestPanel({
           {/* Download */}
           <div className="px-4 sm:px-5 py-3.5 space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-xs app-text-muted">
-              <span className="font-medium">Download</span>
+              <span className="font-medium">
+                Download{latest.mode ? ` · ${latestStreamsLabel}` : ''}
+              </span>
               <ArrowDownRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             </div>
-            <div
-              data-testid="speed-test-down-value"
-              className="font-display text-lg font-semibold tracking-tight tabular-nums"
-            >
-              {formatMbpsReadout(latest.downloadMbps)}
+            <div>
+              <div
+                data-testid="speed-test-down-value"
+                className="font-display text-lg font-semibold tracking-tight tabular-nums"
+              >
+                {formatMbpsReadout(latest.downloadMbps)}
+              </div>
+              {latest.mode === 'both' && latest.singleDownloadMbps !== undefined && (
+                <div
+                  data-testid="speed-test-single-down-value"
+                  className="text-[11px] font-mono tabular-nums app-text-secondary mt-0.5"
+                >
+                  Single (1x): {formatMbpsReadout(latest.singleDownloadMbps)}
+                </div>
+              )}
             </div>
             <div className="space-y-1">
               <div className="h-1 w-full rounded-full bg-slate-500/15 overflow-hidden">
@@ -435,14 +562,26 @@ export function SpeedTestPanel({
           {/* Upload */}
           <div className="px-4 sm:px-5 py-3.5 space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-xs app-text-muted">
-              <span className="font-medium">Upload</span>
+              <span className="font-medium">
+                Upload{latest.mode ? ` · ${latestStreamsLabel}` : ''}
+              </span>
               <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             </div>
-            <div
-              data-testid="speed-test-up-value"
-              className="font-display text-lg font-semibold tracking-tight tabular-nums"
-            >
-              {formatMbpsReadout(latest.uploadMbps)}
+            <div>
+              <div
+                data-testid="speed-test-up-value"
+                className="font-display text-lg font-semibold tracking-tight tabular-nums"
+              >
+                {formatMbpsReadout(latest.uploadMbps)}
+              </div>
+              {latest.mode === 'both' && latest.singleUploadMbps !== undefined && (
+                <div
+                  data-testid="speed-test-single-up-value"
+                  className="text-[11px] font-mono tabular-nums app-text-secondary mt-0.5"
+                >
+                  Single (1x): {formatMbpsReadout(latest.singleUploadMbps)}
+                </div>
+              )}
             </div>
             <div className="space-y-1">
               <div className="h-1 w-full rounded-full bg-slate-500/15 overflow-hidden">
@@ -471,7 +610,7 @@ export function SpeedTestPanel({
             >
               {latest.pingMs} ms
             </div>
-            <div className="text-[11px] app-text-muted">Unloaded HTTP RTT</div>
+            <div className="text-[11px] app-text-muted">Unloaded TCP RTT</div>
           </div>
 
           {/* Jitter */}
@@ -483,15 +622,15 @@ export function SpeedTestPanel({
             >
               {latest.jitterMs} ms
             </div>
-            <div className="text-[11px] app-text-muted">Consecutive RTT variance</div>
+            <div className="text-[11px] app-text-muted">TCP RTT variance</div>
           </div>
         </div>
       ) : (
         !isRunning && (
           <div className="px-4 sm:px-5 py-4 flex flex-wrap items-center justify-between gap-2 text-xs app-text-muted">
             <span>
-              No speed tests recorded yet. Measures real WAN throughput directly from the OrbiFlow
-              server via Cloudflare HTTP.
+              No speed tests recorded yet. Measures multi-stream and single-stream WAN throughput
+              and TCP latency via Cloudflare.
             </span>
             <span className="font-mono tabular-nums">
               Plan baseline: ↓ {ispMaxDownMbps} / ↑ {ispMaxUpMbps} Mbps
@@ -560,6 +699,7 @@ export function SpeedTestPanel({
               <thead>
                 <tr className="border-b app-border text-[11px] app-text-muted">
                   <th className="py-2 px-4 sm:px-5 font-medium">Time</th>
+                  <th className="py-2 px-3 font-medium">Mode</th>
                   <th className="py-2 px-3 font-medium">Download</th>
                   <th className="py-2 px-3 font-medium">Upload</th>
                   <th className="py-2 px-3 font-medium">Ping / Jitter</th>
@@ -573,13 +713,26 @@ export function SpeedTestPanel({
                     <td className="py-2 px-4 sm:px-5 whitespace-nowrap">
                       {formatTimestamp(item.timestamp, true, false, timeFormat)}
                     </td>
-                    <td className="py-2 px-3 whitespace-nowrap font-medium">
-                      {formatMbpsReadout(item.downloadMbps)}{' '}
-                      <span className="app-text-muted font-normal">({item.downPlanPct}%)</span>
+                    <td className="py-2 px-3 whitespace-nowrap app-text-muted">
+                      {formatModeShort(item.mode)}
                     </td>
                     <td className="py-2 px-3 whitespace-nowrap font-medium">
-                      {formatMbpsReadout(item.uploadMbps)}{' '}
+                      <span>{formatMbpsReadout(item.downloadMbps)}</span>{' '}
+                      <span className="app-text-muted font-normal">({item.downPlanPct}%)</span>
+                      {item.mode === 'both' && item.singleDownloadMbps !== undefined && (
+                        <span className="app-text-muted font-normal ml-1.5">
+                          · 1x {formatMbpsReadout(item.singleDownloadMbps)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 whitespace-nowrap font-medium">
+                      <span>{formatMbpsReadout(item.uploadMbps)}</span>{' '}
                       <span className="app-text-muted font-normal">({item.upPlanPct}%)</span>
+                      {item.mode === 'both' && item.singleUploadMbps !== undefined && (
+                        <span className="app-text-muted font-normal ml-1.5">
+                          · 1x {formatMbpsReadout(item.singleUploadMbps)}
+                        </span>
+                      )}
                     </td>
                     <td className="py-2 px-3 whitespace-nowrap app-text-secondary">
                       {item.pingMs} ms / {item.jitterMs} ms
