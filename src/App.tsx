@@ -38,7 +38,7 @@ import {
   parseRouteFromLocation,
   type DevicesSubTab,
 } from './lib/routing';
-import { applyDashboardDelta } from './lib/wsProtocol';
+import { applyDashboardDelta, type DashboardDelta } from './lib/wsProtocol';
 import type {
   AlertRule,
   BandwidthUnit,
@@ -199,7 +199,9 @@ export default function App() {
           })
         );
       } else {
-        fetch('/api/state')
+        fetch(
+          `/api/state?tab=flows&subTab=${encodeURIComponent(devicesSubTabRef.current)}`
+        )
           .then((res) => (res.ok ? res.json() : null))
           .then((data: DashboardSnapshot | null) => {
             if (data) {
@@ -399,7 +401,9 @@ export default function App() {
     // Only fall back to HTTP /api/state if WebSocket init hasn't arrived within 2s
     fallbackFetchTimer = setTimeout(() => {
       if (!active || receivedInit) return;
-      fetch('/api/state')
+      fetch(
+        `/api/state?tab=${encodeURIComponent(activeTabRef.current)}&subTab=${encodeURIComponent(devicesSubTabRef.current)}`
+      )
         .then((res) => (res.ok ? res.json() : null))
         .then((data: DashboardSnapshot | null) => {
           if (active && !receivedInit && data) {
@@ -506,6 +510,13 @@ export default function App() {
     setSnapshot(next);
   };
 
+  const applyUserDelta = (delta: DashboardDelta) => {
+    if (latestSnapshotRef.current) {
+      latestSnapshotRef.current = applyDashboardDelta(latestSnapshotRef.current, delta);
+    }
+    setSnapshot((prev) => (prev ? applyDashboardDelta(prev, delta) : prev));
+  };
+
   const handleToggleSimulator = async (enabled: boolean) => {
     const res = await fetch('/api/simulator', {
       method: 'POST',
@@ -514,7 +525,8 @@ export default function App() {
     });
     if (res.ok) {
       const data = await res.json();
-      if (data.snapshot) applyUserSnapshot(data.snapshot);
+      if (data.delta) applyUserDelta(data.delta);
+      else if (data.snapshot) applyUserSnapshot(data.snapshot);
     }
   };
 
@@ -526,10 +538,7 @@ export default function App() {
     });
     if (res.ok && snapshot) {
       const data = await res.json();
-      if (latestSnapshotRef.current) {
-        latestSnapshotRef.current = { ...latestSnapshotRef.current, rules: data.rules };
-      }
-      setSnapshot({ ...snapshot, rules: data.rules });
+      applyUserDelta({ rules: data.rules });
     }
   };
 
@@ -541,18 +550,12 @@ export default function App() {
     });
     if (res.ok && snapshot) {
       const data = await res.json();
-      if (data.snapshot) {
+      if (data.delta) {
+        applyUserDelta(data.delta);
+      } else if (data.snapshot) {
         applyUserSnapshot(data.snapshot);
       } else {
-        if (latestSnapshotRef.current) {
-          latestSnapshotRef.current = {
-            ...latestSnapshotRef.current,
-            serverConfig: data.serverConfig,
-            serverStats: data.serverStats,
-          };
-        }
-        setSnapshot({
-          ...snapshot,
+        applyUserDelta({
           serverConfig: data.serverConfig,
           serverStats: data.serverStats,
         });
@@ -686,7 +689,9 @@ export default function App() {
       body: JSON.stringify(alias),
     });
     const data = await res.json();
-    if (data.snapshot) {
+    if (data.delta) {
+      applyUserDelta(data.delta);
+    } else if (data.snapshot) {
       applyUserSnapshot(data.snapshot);
     }
   };
@@ -696,7 +701,9 @@ export default function App() {
       method: 'DELETE',
     });
     const data = await res.json();
-    if (data.snapshot) {
+    if (data.delta) {
+      applyUserDelta(data.delta);
+    } else if (data.snapshot) {
       applyUserSnapshot(data.snapshot);
     }
   };
@@ -737,8 +744,9 @@ export default function App() {
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({ ok: false, error: 'Invalid server response' }));
-    if (res.ok && data.snapshot) {
-      applyUserSnapshot(data.snapshot);
+    if (res.ok && (data.delta || data.snapshot)) {
+      if (data.delta) applyUserDelta(data.delta);
+      else if (data.snapshot) applyUserSnapshot(data.snapshot);
       return { ok: true };
     }
     return { ok: false, error: data.error || 'Failed to save satellite' };
@@ -749,8 +757,9 @@ export default function App() {
       method: 'DELETE',
     });
     const data = await res.json().catch(() => ({}));
-    if (res.ok && data.snapshot) {
-      applyUserSnapshot(data.snapshot);
+    if (res.ok) {
+      if (data.delta) applyUserDelta(data.delta);
+      else if (data.snapshot) applyUserSnapshot(data.snapshot);
     }
   };
 
@@ -801,7 +810,9 @@ export default function App() {
     const res = await fetch('/api/speedtest/history', { method: 'DELETE' });
     if (res.ok) {
       const data = await res.json().catch(() => null);
-      if (data?.snapshot) {
+      if (data?.delta) {
+        applyUserDelta(data.delta);
+      } else if (data?.snapshot) {
         applyUserSnapshot(data.snapshot);
       }
     }
@@ -830,6 +841,9 @@ export default function App() {
   }, [paused]);
 
   const windowAvailability = useMemo(() => {
+    if (activeTab !== 'overview') {
+      return {} as Record<TimeWindow, TimeWindowAnalysis>;
+    }
     const history = snapshot?.history ?? [];
     const rollupHistory = snapshot?.rollupHistory ?? [];
     const lastHistoryTs = history.length > 0 ? history[history.length - 1].timestamp : 0;
@@ -857,7 +871,7 @@ export default function App() {
       analyzeTimeWindow(w, history, rollupHistory, referenceNow),
     ]);
     return Object.fromEntries(entries) as Record<TimeWindow, TimeWindowAnalysis>;
-  }, [snapshot?.history, snapshot?.rollupHistory, nowTick]);
+  }, [activeTab, snapshot?.history, snapshot?.rollupHistory, nowTick]);
 
   const activeTheme = THEMES[effectiveThemeId] || THEMES.obsidian;
 

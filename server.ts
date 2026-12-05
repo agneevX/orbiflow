@@ -5,6 +5,7 @@ import http from 'http';
 import net from 'node:net';
 import path from 'path';
 import { performance } from 'node:perf_hooks';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { TrafficMonitorEngine, exportFlowsToCsv } from './src/lib/telemetryEngine';
@@ -42,7 +43,9 @@ import { isPrivateIp } from './src/lib/formatters';
 import {
   buildDeltaPayload,
   buildInitPayload,
+  filterWireClientLinks,
   parseClientSubscription,
+  type DashboardDelta,
   type WsClientState,
 } from './src/lib/wsProtocol';
 import type {
@@ -94,6 +97,29 @@ const DEFAULT_TIME_FORMAT: TimeFormat = '12h';
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
+
+  // Lightweight zero-dependency gzip compression for /api JSON responses > 1 KB
+  app.use('/api', (req, res, next) => {
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (!/\bgzip\b/i.test(acceptEncoding)) {
+      next();
+      return;
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      const jsonStr = JSON.stringify(body);
+      if (jsonStr.length < 1024) {
+        return origJson(body);
+      }
+      const compressed = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'), { level: 6 });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      return res.send(compressed);
+    }) as typeof res.json;
+    next();
+  });
 
   const storage = new PersistenceStore(
     DEFAULT_STORAGE_MODE,
@@ -935,9 +961,15 @@ async function startServer() {
     });
   });
 
-  app.get('/api/state', (_req, res) => {
+  app.get('/api/state', (req, res) => {
     syncStatsAndPersist();
-    res.json(engine.getSnapshot());
+    const sub = parseClientSubscription({
+      tab: typeof req.query.tab === 'string' ? req.query.tab : 'overview',
+      subTab: typeof req.query.subTab === 'string' ? req.query.subTab : 'list',
+      visible: true,
+    });
+    const { payload } = buildInitPayload(engine.getSnapshot(), engine.getRevisions(), sub);
+    res.json(payload);
   });
 
   app.post('/api/ingest', (req, res) => {
@@ -976,7 +1008,13 @@ async function startServer() {
     } else {
       broadcastDashboardDelta(true);
     }
-    res.json({ enabled: engine.isSimulatorEnabled(), snapshot: engine.getSnapshot() });
+    const snap = engine.getSnapshot();
+    const delta: DashboardDelta = {
+      probe: snap.probe,
+      kpis: snap.kpis,
+      lanSummary: snap.lanSummary ?? null,
+    };
+    res.json({ ok: true, enabled: engine.isSimulatorEnabled(), delta });
   });
 
   app.post('/api/settings', (req, res) => {
@@ -1198,10 +1236,11 @@ async function startServer() {
     if (lanResolver.getConfig().enabled) {
       lanResolver.prefetchIps(engine.getSnapshot().hosts.map((h) => h.ip));
     }
-    engine.refreshLanHostnames(
+    const hostnamesUpdated = engine.refreshLanHostnames(
       (ip) => lanResolver.lookup(ip),
       (ip) => (serviceDiscovery.isEnabled() ? serviceDiscovery.lookup(ip) : null)
     );
+    const vlansChanged = body.vlans !== undefined;
     persistUserConfig();
 
     // Flush state & backfill snapshot log to disk BEFORE reading disk stats so UI immediately sees copied size
@@ -1224,10 +1263,20 @@ async function startServer() {
 
     const snap = engine.getSnapshot();
     broadcastDashboardDelta(false);
-    res.json({
+    const delta: DashboardDelta = {
       serverConfig: snap.serverConfig,
       serverStats: snap.serverStats,
-      snapshot: snap,
+      speedTestStatus: snap.speedTestStatus,
+      ...(hostnamesUpdated || vlansChanged
+        ? { hosts: snap.hosts, clientLinks: filterWireClientLinks(snap.clientLinks) }
+        : {}),
+      ...(historyMergedFromDisk
+        ? { historyReplace: snap.history, rollupReplace: snap.rollupHistory }
+        : {}),
+    };
+    res.json({
+      ok: true,
+      delta,
       ...(storageMigration ? { storageMigration } : {}),
     });
   });
@@ -1306,7 +1355,8 @@ async function startServer() {
     persistUserConfig();
     const snap = engine.getSnapshot();
     broadcastDashboardDelta(false);
-    res.json({ ok: true, snapshot: snap });
+    const delta: DashboardDelta = { topology: snap.topology };
+    res.json({ ok: true, delta });
   });
 
   app.delete('/api/satellites/:id', (req, res) => {
@@ -1320,7 +1370,8 @@ async function startServer() {
     persistUserConfig();
     const snap = engine.getSnapshot();
     broadcastDashboardDelta(false);
-    res.json({ ok: true, snapshot: snap });
+    const delta: DashboardDelta = { topology: snap.topology };
+    res.json({ ok: true, delta });
   });
 
   app.post('/api/satellites/test', async (req, res) => {
@@ -1420,7 +1471,8 @@ async function startServer() {
     persistUserConfig();
     const snap = engine.getSnapshot();
     broadcastDashboardDelta(false);
-    res.json({ ok: true, deviceAliases: aliases, snapshot: snap });
+    const delta: DashboardDelta = { deviceAliases: aliases, hosts: snap.hosts };
+    res.json({ ok: true, delta });
   });
 
   app.delete('/api/devices/alias/:key', (req, res) => {
@@ -1429,7 +1481,8 @@ async function startServer() {
     persistUserConfig();
     const snap = engine.getSnapshot();
     broadcastDashboardDelta(false);
-    res.json({ ok: true, deviceAliases: aliases, snapshot: snap });
+    const delta: DashboardDelta = { deviceAliases: aliases, hosts: snap.hosts };
+    res.json({ ok: true, delta });
   });
 
   app.post('/api/rules', (req, res) => {
@@ -1492,7 +1545,8 @@ async function startServer() {
     persistUserConfig();
     storage.saveState(engine.getExportableState(), true);
     broadcastDashboardDelta(false);
-    res.json({ ok: true, snapshot: engine.getSnapshot() });
+    const delta: DashboardDelta = { speedTestHistory: [] };
+    res.json({ ok: true, delta });
   });
 
   app.get('/api/export/flows.csv', (_req, res) => {

@@ -108,7 +108,8 @@ const MAX_CLIENT_HISTORY_AGE_MS = 65 * 60_000;
 const MAX_CLIENT_ROLLUP_POINTS = 360;
 const MAX_CLIENT_ROLLUP_AGE_MS = 6 * 60 * 60_000;
 const MAX_CLIENT_FLOW_HISTORY_POINTS = 120;
-const MAX_WIRE_FLOW_HISTORY_INIT = 100;
+const MAX_WIRE_FLOW_HISTORY_INIT = 60;
+const MAX_WIRE_FLOW_HISTORY_LINKS = 5;
 const STATS_THROTTLE_MS = 15_000;
 
 export function parseClientSubscription(raw: {
@@ -147,7 +148,7 @@ function needsTopology(sub: ClientSubscription): boolean {
   );
 }
 
-function filterWireClientLinks(links: ClientDestinationLink[]): ClientDestinationLink[] {
+export function filterWireClientLinks(links: ClientDestinationLink[]): ClientDestinationLink[] {
   // Overview & ClientFlowDiagram strictly display Internet links; omit LAN-only links from WS wire
   return links.filter((l) => l.scope !== 'lan' && l.category !== 'Local Network').slice(0, 15);
 }
@@ -158,7 +159,20 @@ function compactWireFlowHistory(history?: FlowSampleSnapshot[]): FlowSampleSnaps
     timestamp: sample.timestamp,
     rxBps: sample.rxBps,
     txBps: sample.txBps,
-    links: filterWireClientLinks(sample.links).slice(0, 8),
+    links: filterWireClientLinks(sample.links)
+      .slice(0, MAX_WIRE_FLOW_HISTORY_LINKS)
+      .map((l) => ({
+        clientIp: l.clientIp,
+        clientName: l.clientName,
+        service: l.service,
+        category: l.category,
+        scope: 'internet' as const,
+        rxBps: l.rxBps,
+        txBps: l.txBps,
+        totalBps: l.totalBps,
+        totalBytes: l.totalBytes,
+        flowCount: l.flowCount,
+      })),
   }));
 }
 
