@@ -1054,6 +1054,117 @@ test('buildRouterRestartCommand stops previous agent without self-killing shell 
   }
 });
 
+test('orbi_probe.py enforces single-instance lock across repeated daemon starts and S99orbi-probe is valid POSIX sh', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { generateInitScript, generatePythonProbe } = await import('./probeTemplates');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbiflow-lock-'));
+  const scriptPath = path.join(tmpDir, 'orbi_probe.py');
+  const pidPath = path.join(tmpDir, 'orbi-probe.pid');
+  const initPath = path.join(tmpDir, 'S99orbi-probe');
+  const trackedPids = new Set<number>();
+
+  try {
+    const generatedPy = generatePythonProbe({
+      wsUrl: 'ws://127.0.0.1:1/ws/ingest',
+      httpUrl: 'http://127.0.0.1:1/api/ingest',
+      token: 'test-token',
+      iface: 'lo',
+      intervalSec: 3,
+      probeId: 'lock-test',
+    });
+    fs.writeFileSync(scriptPath, generatedPy, { mode: 0o755 });
+    fs.writeFileSync(initPath, generateInitScript(), { mode: 0o755 });
+
+    // Syntax-check both generated probe, bundled agent/orbi_probe.py, and S99orbi-probe init script
+    execFileSync('python3', ['-m', 'py_compile', scriptPath, path.resolve('agent/orbi_probe.py')], {
+      stdio: 'pipe',
+    });
+    execFileSync('/bin/sh', ['-n', initPath], { stdio: 'pipe' });
+
+    const initText = fs.readFileSync(initPath, 'utf8');
+    assert.ok(initText.includes('_find_probe_pids'), 'S99orbi-probe should inspect /proc for running probes');
+    assert.ok(initText.includes('already running'), 'S99orbi-probe start() should skip if already running');
+
+    // Launch 1st daemon instance
+    execFileSync('python3', [scriptPath, '-d', '--pid-file', pidPath], { stdio: 'pipe' });
+    const deadline = Date.now() + 3000;
+    let pid1 = 0;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(pidPath)) {
+        const val = Number(fs.readFileSync(pidPath, 'utf8').trim());
+        if (val > 1) {
+          pid1 = val;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(pid1 > 1, 'Expected first daemon to write PID file');
+    trackedPids.add(pid1);
+    assert.equal(fs.existsSync(`/proc/${pid1}`), true);
+
+    // Launch 2nd and 3rd instances back-to-back: both must exit immediately without spawning duplicates
+    const dupOut2 = execFileSync('python3', [scriptPath, '-d', '--pid-file', pidPath, '--log-level', 'info'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    assert.equal(dupOut2, '');
+    execFileSync('python3', [scriptPath, '-d', '--pid-file', pidPath], { stdio: 'pipe' });
+
+    // PID file must still contain pid1 and only 1 matching process may exist in /proc
+    assert.equal(Number(fs.readFileSync(pidPath, 'utf8').trim()), pid1);
+    const matchingPids: number[] = [];
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const cmdline = fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8');
+        if (cmdline.includes(scriptPath)) {
+          matchingPids.push(Number(entry));
+        }
+      } catch {
+        // process exited while scanning
+      }
+    }
+    assert.deepEqual(matchingPids, [pid1], `Expected only 1 running probe process, found: ${matchingPids.join(', ')}`);
+
+    // Stop pid1 and confirm a new instance acquires the lock cleanly
+    process.kill(pid1, 'SIGTERM');
+    const stopDeadline = Date.now() + 4000;
+    while (Date.now() < stopDeadline && fs.existsSync(`/proc/${pid1}`)) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    if (fs.existsSync(`/proc/${pid1}`)) {
+      process.kill(pid1, 'SIGKILL');
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    execFileSync('python3', [scriptPath, '-d', '--pid-file', pidPath], { stdio: 'pipe' });
+    let pid2 = 0;
+    const deadline2 = Date.now() + 3000;
+    while (Date.now() < deadline2) {
+      if (fs.existsSync(pidPath)) {
+        const val = Number(fs.readFileSync(pidPath, 'utf8').trim());
+        if (val > 1 && val !== pid1) {
+          pid2 = val;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(pid2 > 1 && pid2 !== pid1, 'Expected new daemon to acquire lock cleanly after old instance stopped');
+    trackedPids.add(pid2);
+  } finally {
+    for (const pid of trackedPids) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already exited
+      }
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('TrafficMonitorEngine computes pure LAN traffic from eth1 minus WAN and restricts host.topServices to named brands', () => {
   const engine = new TrafficMonitorEngine();
   const t0 = 1_760_000_000_000;

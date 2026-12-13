@@ -25,6 +25,10 @@ Options:
   -h, --help                Show this help text and exit
 """
 import base64
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import json
 import os
 import signal
@@ -168,8 +172,96 @@ def parse_args(argv):
     return cfg
 
 
-def daemonize_process(pid_file=None):
+def _default_lock_path(pid_file):
+    if pid_file:
+        return f"{pid_file}.lock"
+    for d in ("/var/run", "/tmp"):
+        if os.path.isdir(d) and os.access(d, os.W_OK):
+            return os.path.join(d, "orbi-probe.lock")
+    return "/tmp/orbi-probe.lock"
+
+
+def _is_probe_pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read().decode("utf-8", "ignore")
+        if raw and "orbi_probe" not in raw and "python" not in raw:
+            return False
+    except OSError:
+        pass
+    return True
+
+
+def acquire_instance_lock(pid_file=None):
+    """Acquire a non-blocking single-instance lock so only one probe runs at a time."""
+    lock_path = _default_lock_path(pid_file)
+    parent = os.path.dirname(lock_path)
+    if parent:
+        try:
+            os.makedirs(parent, exist_ok=True)
+        except OSError:
+            pass
+
+    if fcntl is not None:
+        fd = None
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd, None
+        except OSError:
+            existing_pid = None
+            if fd is not None:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    data = os.read(fd, 64).decode("utf-8", "ignore").strip()
+                    if data.isdigit():
+                        existing_pid = int(data)
+                except OSError:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if existing_pid is None and pid_file:
+                existing_pid = read_int(pid_file) or None
+            return None, existing_pid
+
+    check_path = pid_file or lock_path
+    existing_pid = read_int(check_path)
+    if _is_probe_pid_alive(existing_pid):
+        return None, existing_pid
+    return -1, None
+
+
+def write_instance_pid(lock_fd, pid_file=None):
+    pid_bytes = f"{os.getpid()}\n".encode("ascii")
+    if isinstance(lock_fd, int) and lock_fd >= 0:
+        try:
+            os.ftruncate(lock_fd, 0)
+            os.lseek(lock_fd, 0, os.SEEK_SET)
+            os.write(lock_fd, pid_bytes)
+        except OSError:
+            pass
+    if pid_file:
+        try:
+            parent = os.path.dirname(pid_file)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(pid_file, "wb") as f:
+                f.write(pid_bytes)
+        except OSError:
+            pass
+
+
+def daemonize_process(pid_file=None, lock_fd=None):
     if not hasattr(os, "fork"):
+        write_instance_pid(lock_fd, pid_file)
         return
     pid = os.fork()
     if pid > 0:
@@ -187,18 +279,15 @@ def daemonize_process(pid_file=None):
     sys.stderr.flush()
     devnull_fd = os.open(os.devnull, os.O_RDWR)
     for fd in (0, 1, 2):
+        if fd == lock_fd:
+            continue
         try:
             os.dup2(devnull_fd, fd)
         except OSError:
             pass
     if devnull_fd > 2:
         os.close(devnull_fd)
-    if pid_file:
-        try:
-            with open(pid_file, "w") as f:
-                f.write(f"{os.getpid()}\n")
-        except OSError:
-            pass
+    write_instance_pid(lock_fd, pid_file)
 
 
 def read_text(path):
@@ -1824,16 +1913,19 @@ class MiniWebSocket:
 
 def main():
     cfg = parse_args(sys.argv[1:])
-    if cfg["daemonize"]:
-        daemonize_process(cfg["pid_file"])
-    elif cfg["pid_file"]:
-        try:
-            with open(cfg["pid_file"], "w") as f:
-                f.write(f"{os.getpid()}\n")
-        except OSError:
-            pass
-
     logger = ProbeLogger(level=cfg["log_level"], log_file=cfg["log_file"])
+
+    lock_fd, existing_pid = acquire_instance_lock(cfg["pid_file"])
+    if lock_fd is None:
+        pid_note = f" (PID {existing_pid})" if existing_pid else ""
+        logger.info(f"Another orbi_probe instance is already running{pid_note}; exiting.")
+        sys.exit(0)
+
+    if cfg["daemonize"]:
+        daemonize_process(cfg["pid_file"], lock_fd)
+    else:
+        write_instance_pid(lock_fd, cfg["pid_file"])
+
     running = True
 
     def handle_stop(_signum, _frame):
@@ -2038,7 +2130,13 @@ def main():
         ws.close()
         if cfg["pid_file"]:
             try:
-                os.remove(cfg["pid_file"])
+                if read_int(cfg["pid_file"]) == os.getpid():
+                    os.remove(cfg["pid_file"])
+            except OSError:
+                pass
+        if isinstance(lock_fd, int) and lock_fd >= 0:
+            try:
+                os.close(lock_fd)
             except OSError:
                 pass
         logger.info("Probe stopped")
