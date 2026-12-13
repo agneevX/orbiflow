@@ -287,6 +287,11 @@ export function syncSafariThemeChrome(theme: ThemePalette, doc: ThemeDocumentLik
     createdStatusMeta.setAttribute('content', statusBarStyle);
     head.appendChild(createdStatusMeta);
   }
+
+  const existingMaskIcon = head.querySelector('link[rel="mask-icon"]');
+  if (existingMaskIcon) {
+    existingMaskIcon.setAttribute('color', theme.rxColor);
+  }
 }
 
 export function applyThemeToDocument(

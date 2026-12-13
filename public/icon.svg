@@ -1,28 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="orbiflow-tile-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#111827" />
-      <stop offset="100%" stop-color="#0b0f17" />
-    </linearGradient>
-    <radialGradient id="orbiflow-sky-glow" cx="50%" cy="44%" r="54%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22" />
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
-    </radialGradient>
-    <linearGradient id="orbiflow-rim" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.45" />
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.18" />
-    </linearGradient>
-  </defs>
-
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#orbiflow-tile-bg)" />
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#orbiflow-sky-glow)" />
-  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="url(#orbiflow-rim)" stroke-width="1.5" />
-
-  <g stroke="#38bdf8" stroke-width="3.75" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M32 24V32" />
-    <path d="M18 40V34A2 2 0 0 1 20 32H44A2 2 0 0 1 46 34V40" />
-    <rect x="26" y="12" width="12" height="12" rx="2.5" fill="#38bdf8" fill-opacity="0.18" />
-    <rect x="12" y="40" width="12" height="12" rx="2.5" fill="#38bdf8" fill-opacity="0.18" />
-    <rect x="40" y="40" width="12" height="12" rx="2.5" fill="#38bdf8" fill-opacity="0.18" />
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <style>
+    .ring { stroke: #f8fafc; stroke-opacity: 0.26; }
+    .arc-rx { stroke: #38bdf8; }
+    .arc-tx { stroke: #34d399; }
+    .core { fill: #38bdf8; }
+    @media (prefers-color-scheme: light) {
+      .ring { stroke: #0f172a; stroke-opacity: 0.22; }
+      .arc-rx { stroke: #0284c7; }
+      .arc-tx { stroke: #059669; }
+      .core { fill: #0284c7; }
+    }
+  </style>
+  <circle class="ring" cx="12" cy="12" r="9" stroke-width="1.85" />
+  <path class="arc-rx" d="M12 3a9 9 0 0 1 8.48 6" stroke-width="2.3" stroke-linecap="round" />
+  <path class="arc-tx" d="M20.48 15A9 9 0 0 1 6 18.7" stroke-width="2.3" stroke-linecap="round" />
+  <circle class="core" cx="12" cy="12" r="2.95" />
 </svg>
