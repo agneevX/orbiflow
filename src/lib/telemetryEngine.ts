@@ -16,6 +16,7 @@ import type {
   ProbeSnapshot,
   ProbeStatus,
   ProbeSubnetEntry,
+  ProbeUpdateState,
   ProtocolSummary,
   PublicSatelliteConfig,
   RawConntrackFlow,
@@ -57,6 +58,7 @@ import {
   sanitizeFeatureVisibility,
   sanitizeTablePreferences,
 } from './tablePreferences';
+import { getCanonicalProbeScriptInfo } from './probeTemplates';
 import {
   findMatchingVlan,
   getIpv4Slash24,
@@ -369,6 +371,7 @@ export class TrafficMonitorEngine {
 
   private serverConfig: ServerConfig = {
     probeToken: '',
+    probeAutoUpdate: true,
     persistenceMode: 'memory',
     cacheDir: '/config/cache',
     rdnsEnabled: true,
@@ -434,6 +437,8 @@ export class TrafficMonitorEngine {
     randomizedMacCount: 0,
   };
 
+  private readonly canonicalProbeInfo = getCanonicalProbeScriptInfo();
+
   private probeStatus: ProbeStatus = {
     connected: false,
     mode: 'disconnected',
@@ -450,6 +455,11 @@ export class TrafficMonitorEngine {
     lastHeartbeat: 0,
     simulatorEnabled: false,
     simulatorAvailable: false,
+    latestScriptVersion: this.canonicalProbeInfo.version,
+    latestScriptHash: this.canonicalProbeInfo.hash,
+    updateAvailable: false,
+    selfUpdateSupported: false,
+    updateState: 'idle',
   };
 
   private latestSnapshot: DashboardSnapshot;
@@ -585,10 +595,25 @@ export class TrafficMonitorEngine {
       );
       if (info) {
         matchedHosts.add(info.ip!);
+        const prevBackhaulType = sat.backhaulType;
         sat.backhaulType = info.backhaulType;
-        if (info.backhaulSpeedMbps && info.backhaulSpeedMbps > 0) {
-          if (info.backhaulType === 'wifi' || sat.backhaulSpeedMbps <= 0) {
-            sat.backhaulSpeedMbps = info.backhaulSpeedMbps;
+        const infoSpeed =
+          info.backhaulSpeedMbps && info.backhaulSpeedMbps > 0 ? info.backhaulSpeedMbps : 0;
+        if (prevBackhaulType !== info.backhaulType) {
+          // Never carry an Ethernet negotiation rate over to Wi-Fi (or vice versa)
+          if (info.backhaulType === 'ethernet') {
+            const backhaulPort =
+              sat.ports.find((p) => p.role === 'backhaul' && p.linkUp && p.speedMbps > 0) ||
+              sat.ports.find((p) => p.linkUp && p.speedMbps > 0);
+            sat.backhaulSpeedMbps = backhaulPort?.speedMbps || infoSpeed;
+          } else {
+            sat.backhaulSpeedMbps = infoSpeed;
+          }
+        } else if (infoSpeed > 0) {
+          if (info.backhaulType === 'wifi') {
+            sat.backhaulSpeedMbps = Math.max(sat.backhaulSpeedMbps || 0, infoSpeed);
+          } else if (sat.backhaulSpeedMbps <= 0) {
+            sat.backhaulSpeedMbps = infoSpeed;
           }
         }
         if (info.signalDbm !== undefined) sat.backhaulSignalDbm = info.signalDbm;
@@ -634,6 +659,8 @@ export class TrafficMonitorEngine {
       (!wanIp || this.serverWanPing.pingTarget === wanIp)
         ? this.serverWanPing
         : null;
+    const normalizeWanPing = (val: number): number =>
+      val < 1 ? Math.min(0.99, Number(val.toFixed(2))) : Math.round(val);
     const probePingMs =
       this.wanDetails &&
       wanIp &&
@@ -641,7 +668,7 @@ export class TrafficMonitorEngine {
       Number.isFinite(this.wanDetails.pingMs) &&
       this.wanDetails.pingMs >= 0 &&
       (!this.wanDetails.pingTarget || this.wanDetails.pingTarget === wanIp)
-        ? Math.round(this.wanDetails.pingMs)
+        ? normalizeWanPing(this.wanDetails.pingMs)
         : undefined;
     const effectivePingMs = freshServerPing?.pingMs ?? probePingMs;
     const effectivePingTarget =
@@ -680,7 +707,7 @@ export class TrafficMonitorEngine {
   public setServerWanPing(pingMs: number, pingTarget: string, now = Date.now()): boolean {
     const cleanTarget = pingTarget.trim();
     if (!cleanTarget || !Number.isFinite(pingMs) || pingMs < 0 || pingMs > 10_000) return false;
-    const rounded = Math.round(pingMs);
+    const rounded = pingMs < 1 ? Math.min(0.99, Number(pingMs.toFixed(2))) : Math.round(pingMs);
     const prev = this.serverWanPing;
     this.serverWanPing = {
       pingMs: rounded,
@@ -1158,14 +1185,115 @@ export class TrafficMonitorEngine {
     return this.probeStatus.mode === 'live' && now - this.probeStatus.lastHeartbeat < 20_000;
   }
 
+  public recordProbeHello(
+    meta: {
+      probeId?: string;
+      iface?: string;
+      scriptVersion?: string;
+      scriptHash?: string;
+      selfUpdateSupported?: boolean;
+      scriptPath?: string;
+    },
+    now = Date.now()
+  ): ProbeStatus {
+    const latest = this.canonicalProbeInfo;
+    const cleanVersion =
+      typeof meta.scriptVersion === 'string' && meta.scriptVersion.trim()
+        ? meta.scriptVersion.trim().slice(0, 32)
+        : undefined;
+    const cleanHash =
+      typeof meta.scriptHash === 'string' && meta.scriptHash.trim()
+        ? meta.scriptHash.trim().toLowerCase().slice(0, 64)
+        : undefined;
+    const selfUpdateSupported = meta.selfUpdateSupported === true;
+    const cleanPath =
+      typeof meta.scriptPath === 'string' && meta.scriptPath.trim()
+        ? meta.scriptPath.trim().slice(0, 240)
+        : undefined;
+
+    const upToDate = Boolean(cleanHash && cleanHash === latest.hash);
+    const wasUpdating = this.probeStatus.updateState === 'updating';
+
+    let nextState: ProbeUpdateState = this.probeStatus.updateState || 'idle';
+    let nextMessage = this.probeStatus.updateMessage;
+    let nextLastUpdateAt = this.probeStatus.lastUpdateAt;
+
+    if (upToDate) {
+      if (wasUpdating) {
+        nextState = 'updated';
+        nextMessage = `Updated to v${latest.version}`;
+        nextLastUpdateAt = now;
+      } else if (nextState === 'error') {
+        nextState = 'idle';
+        nextMessage = undefined;
+      }
+    } else if (nextState === 'updated') {
+      nextState = 'idle';
+      nextMessage = undefined;
+    }
+
+    this.probeStatus = {
+      ...this.probeStatus,
+      connected: true,
+      mode: 'live',
+      probeId: meta.probeId || this.probeStatus.probeId,
+      iface: meta.iface || this.probeStatus.iface,
+      scriptVersion: cleanVersion,
+      scriptHash: cleanHash,
+      latestScriptVersion: latest.version,
+      latestScriptHash: latest.hash,
+      updateAvailable: !upToDate,
+      selfUpdateSupported,
+      scriptPath: cleanPath,
+      updateState: nextState,
+      updateMessage: nextMessage,
+      lastUpdateAt: nextLastUpdateAt,
+    };
+
+    this.latestSnapshot = {
+      ...this.latestSnapshot,
+      probe: { ...this.probeStatus },
+    };
+    return { ...this.probeStatus };
+  }
+
+  public setProbeUpdateState(
+    state: ProbeUpdateState,
+    message?: string,
+    now = Date.now()
+  ): ProbeStatus {
+    this.probeStatus = {
+      ...this.probeStatus,
+      updateState: state,
+      updateMessage: message,
+      ...(state === 'updated' ? { lastUpdateAt: now, updateAvailable: false } : {}),
+    };
+    this.latestSnapshot = {
+      ...this.latestSnapshot,
+      probe: { ...this.probeStatus },
+    };
+    return { ...this.probeStatus };
+  }
+
   public markProbeDisconnected(probeId: string, now = Date.now()): AlertEvent[] {
     const fired: AlertEvent[] = [];
     if (this.probeStatus.mode === 'live' && this.probeStatus.probeId === probeId) {
+      const isRestartingForUpdate = this.probeStatus.updateState === 'updating';
       this.probeStatus.connected = false;
       this.probeStatus.mode = 'disconnected';
+      if (!isRestartingForUpdate) {
+        this.probeStatus.updateAvailable = false;
+        this.probeStatus.scriptVersion = undefined;
+        this.probeStatus.scriptHash = undefined;
+        this.probeStatus.selfUpdateSupported = false;
+        if (this.probeStatus.updateState === 'error') {
+          this.probeStatus.updateState = 'idle';
+          this.probeStatus.updateMessage = undefined;
+        }
+      }
 
       const offlineRule = this.rules.find((r) => r.metric === 'agent_offline' && r.enabled);
-      if (offlineRule) {
+      if (offlineRule && !isRestartingForUpdate) {
         const lastFired = this.lastAlertFiredAt.get(offlineRule.id) || 0;
         if (now - lastFired >= 20_000) {
           const alert: AlertEvent = {
@@ -2051,6 +2179,12 @@ export class TrafficMonitorEngine {
           ? Math.round(snapshot.system.conntrackMax)
           : undefined;
 
+    const isLiveSource = snapshot.source === 'live';
+    const latestInfo = this.canonicalProbeInfo;
+    const isUpToDate = Boolean(
+      this.probeStatus.scriptHash && this.probeStatus.scriptHash === latestInfo.hash
+    );
+
     this.probeStatus = {
       ...this.probeStatus,
       connected: true,
@@ -2071,6 +2205,9 @@ export class TrafficMonitorEngine {
             : (snapshot.rawConntrackLines?.length || snapshot.flows.length || this.probeStatus.conntrackCount),
       conntrackMax: incomingCtMax ?? this.probeStatus.conntrackMax,
       lastHeartbeat: now,
+      latestScriptVersion: latestInfo.version,
+      latestScriptHash: latestInfo.hash,
+      updateAvailable: isLiveSource ? !isUpToDate : false,
     };
 
     let rxBps = 0;
@@ -2183,12 +2320,14 @@ export class TrafficMonitorEngine {
       const incomingPingTarget = snapshot.wan.pingTarget?.trim();
       const incomingMatchesWanIp =
         Boolean(incomingWanIp) && (!incomingPingTarget || incomingPingTarget === incomingWanIp);
+      const normalizePing = (val: number): number =>
+        val < 1 ? Math.min(0.99, Number(val.toFixed(2))) : Math.round(val);
       const incomingPingMs =
         incomingMatchesWanIp &&
         typeof snapshot.wan.pingMs === 'number' &&
         Number.isFinite(snapshot.wan.pingMs) &&
         snapshot.wan.pingMs >= 0
-          ? Math.round(snapshot.wan.pingMs)
+          ? normalizePing(snapshot.wan.pingMs)
           : undefined;
       const carryPrevPing =
         Boolean(incomingWanIp) &&
@@ -2206,7 +2345,7 @@ export class TrafficMonitorEngine {
             }
           : carryPrevPing && this.wanDetails
             ? {
-                pingMs: Math.round(this.wanDetails.pingMs!),
+                pingMs: normalizePing(this.wanDetails.pingMs!),
                 pingTarget: this.wanDetails.pingTarget,
               }
             : {}),

@@ -4,7 +4,9 @@ import {
   buildTopologyGraph,
   computeIspUtilization,
   formatLinkSpeed,
+  formatWanPing,
   formatWifiRatesLabel,
+  getWanPingToneClass,
   inferTopologyDeviceIcon,
   parseSatelliteInfoWifi,
   parseSatelliteSshOutput,
@@ -759,5 +761,130 @@ test('convertProbeToTelemetry filters 7-port QCA8337 satellite switch down to 4 
     telemetry.ports.map((p) => p.label),
     ['LAN 1 (Backhaul)', 'LAN 2', 'LAN 3', 'LAN 4']
   );
+});
+
+test('formatWanPing displays <1ms for sub-millisecond latency and getWanPingToneClass tiers colors', () => {
+  assert.equal(formatWanPing(undefined), '— ms');
+  assert.equal(formatWanPing(0), '<1ms');
+  assert.equal(formatWanPing(0.42), '<1ms');
+  assert.equal(formatWanPing(0.99), '<1ms');
+  assert.equal(formatWanPing(1), '1 ms');
+  assert.equal(formatWanPing(14.6), '15 ms');
+
+  assert.equal(getWanPingToneClass(undefined), 'app-text-muted');
+  assert.equal(getWanPingToneClass(0.4), 'text-emerald-500');
+  assert.equal(getWanPingToneClass(19), 'text-emerald-500');
+  assert.equal(getWanPingToneClass(35), 'text-sky-500');
+  assert.equal(getWanPingToneClass(75), 'text-amber-500');
+  assert.equal(getWanPingToneClass(125), 'text-orange-500');
+  assert.equal(getWanPingToneClass(180), 'text-rose-500');
+});
+
+test('parseSatelliteInfoWifi normalizes Orbi spaced JSON keys and unit-scales Gbps/Kbps/max rates', () => {
+  const raw = JSON.stringify([
+    {
+      'mac address': 'AA:BB:CC:11:22:33',
+      ip: '192.168.1.3',
+      'model name': 'RBS50',
+      'backhaul conntype': '5G',
+      'backhaul status': 'Good',
+      'link rate': '1.733 Gbps',
+      rssi: '-48',
+    },
+    {
+      mac: 'AA:BB:CC:44:55:66',
+      ip: '192.168.1.4',
+      backhaul_type: '5G',
+      tx_rate: '6 Mbps',
+      rx_rate: '1733000 kbps',
+    },
+    {
+      mac: 'AA:BB:CC:77:88:99',
+      ip: '192.168.1.5',
+      backhaul_type: '5G',
+      link_rate: '5G 866Mbps',
+    },
+  ]);
+  const parsed = parseSatelliteInfoWifi(raw);
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[0].backhaulType, 'wifi');
+  assert.equal(parsed[0].backhaulSpeedMbps, 1733);
+  assert.equal(parsed[0].model, 'RBS50');
+  assert.equal(parsed[1].backhaulSpeedMbps, 1733);
+  assert.equal(parsed[2].backhaulSpeedMbps, 866);
+});
+
+test('convertProbeToTelemetry resolves true Orbi Wi-Fi and Ethernet backhaul negotiation rates', () => {
+  const cfg: SatelliteConfig = {
+    id: 'sat-orbi-rate',
+    name: 'Bedroom Orbi',
+    host: '192.168.1.7',
+    port: 22,
+    username: 'root',
+    authMethod: 'password',
+    pollIntervalSec: 5,
+    enabled: true,
+  };
+
+  // Case 1: iwconfig reports idle 6 Mb/s while wlanconfig reports RXRATE 1733.3M
+  const wifiIdleIwconfig = [
+    '===META===',
+    'HOST=RBS50-Bedroom',
+    'UPTIME=42000.00 80000.00',
+    '===ROUTE===',
+    'default via 192.168.1.1 dev br0',
+    '192.168.1.1      0x1         0x2         c0:ff:ee:00:00:01     *        br0',
+    '===BRIF===',
+    'eth0|0x1',
+    'ath2|0x2',
+    '===IFACES===',
+    'eth0|up|1000|full|1000|1000|0|aa:00:00:00:00:01',
+    'ath2|up|0|unknown|5000000|1200000|1|aa:00:00:00:00:02',
+    '===BRCTL===',
+    '  2   c0:ff:ee:00:00:01   no   0.10',
+    '===WIFI_INFO===',
+    'ath2      IEEE 802.11ac  ESSID:"ORBI_BH"',
+    '          Mode:Managed  Frequency:5.745 GHz  Access Point: C0:FF:EE:00:00:02',
+    '          Bit Rate:6 Mb/s',
+    '===WIFI===',
+    'WIFI_IF=ath2',
+    'ADDR               AID CHAN TXRATE RXRATE RSSI MINRSSI MAXRSSI IDLE',
+    'c0:ff:ee:00:00:02    1  149     6M 1733.3M   45      40      48    0',
+  ].join('\n');
+
+  const wifiRes = convertProbeToTelemetry(cfg, wifiIdleIwconfig, null, 1_700_000_000_000);
+  assert.equal(wifiRes.telemetry.backhaulType, 'wifi');
+  assert.equal(wifiRes.telemetry.backhaulSpeedMbps, 1733);
+
+  // Case 2: Ethernet backhaul without dump_arl prefers actual physical switch port rate (100 MbE) over eth0 CPU RGMII speed (1000)
+  const ethNoFdb = [
+    '===META===',
+    'HOST=RBS50-Office',
+    'UPTIME=42000.00 80000.00',
+    '===ROUTE===',
+    'default via 192.168.1.1 dev br0',
+    '192.168.1.1      0x1         0x2         c0:ff:ee:00:00:01     *        br0',
+    '===BRIF===',
+    'eth0|0x1',
+    '===IFACES===',
+    'eth0|up|1000|full|2000000|800000|0|bb:00:00:00:00:01',
+    '===SWCONFIG===',
+    'Port 0:',
+    '  link: port:0 link:up speed:1000baseT full-duplex',
+    'Port 1:',
+    '  link: port:1 link:down',
+    'Port 2:',
+    '  link: port:2 link:up speed:100baseT txflow rxflow full-duplex',
+    '  RxGoodByte : 2500000',
+    '  TxByte     : 900000',
+    '===BRCTL===',
+    '  1   c0:ff:ee:00:00:01   no   0.10',
+  ].join('\n');
+
+  const ethRes = convertProbeToTelemetry(cfg, ethNoFdb, null, 1_700_000_000_000);
+  assert.equal(ethRes.telemetry.backhaulType, 'ethernet');
+  assert.equal(ethRes.telemetry.backhaulIface, 'port2');
+  assert.equal(ethRes.telemetry.backhaulSpeedMbps, 100);
+  assert.equal(ethRes.telemetry.ports.find((p) => p.id === 'port2')?.duplex, 'full');
 });
 

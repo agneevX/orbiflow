@@ -189,6 +189,7 @@ export function SettingsView({
 
   // Form-backed server settings state
   const [probeToken, setProbeToken] = useState(serverConfig.probeToken || '');
+  const [probeAutoUpdate, setProbeAutoUpdate] = useState(serverConfig.probeAutoUpdate !== false);
   const [showToken, setShowToken] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [persistenceMode, setPersistenceMode] = useState<PersistenceMode>(
@@ -245,6 +246,7 @@ export function SettingsView({
   // Serialize server-side config fields so periodic 3s telemetry ticks never undo unsaved edits
   const serverConfigSignature = JSON.stringify({
     probeToken: serverConfig.probeToken || '',
+    probeAutoUpdate: serverConfig.probeAutoUpdate !== false,
     persistenceMode: serverConfig.persistenceMode,
     cacheDir: serverConfig.cacheDir || '/config/cache',
     inferDeviceNames: serverConfig.inferDeviceNames !== false,
@@ -264,6 +266,7 @@ export function SettingsView({
     if (serverConfigSignature === lastSyncedSigRef.current) return;
     lastSyncedSigRef.current = serverConfigSignature;
     setProbeToken(serverConfig.probeToken || '');
+    setProbeAutoUpdate(serverConfig.probeAutoUpdate !== false);
     setPersistenceMode(serverConfig.persistenceMode);
     setCacheDir(serverConfig.cacheDir || '/config/cache');
     setInferDeviceNames(serverConfig.inferDeviceNames !== false);
@@ -282,6 +285,7 @@ export function SettingsView({
     () =>
       JSON.stringify({
         probeToken,
+        probeAutoUpdate,
         persistenceMode,
         cacheDir,
         inferDeviceNames,
@@ -297,6 +301,7 @@ export function SettingsView({
       }),
     [
       probeToken,
+      probeAutoUpdate,
       persistenceMode,
       cacheDir,
       inferDeviceNames,
@@ -316,6 +321,7 @@ export function SettingsView({
 
   const handleResetChanges = () => {
     setProbeToken(serverConfig.probeToken || '');
+    setProbeAutoUpdate(serverConfig.probeAutoUpdate !== false);
     setPersistenceMode(serverConfig.persistenceMode);
     setCacheDir(serverConfig.cacheDir || '/config/cache');
     setInferDeviceNames(serverConfig.inferDeviceNames !== false);
@@ -369,6 +375,7 @@ export function SettingsView({
     try {
       await onSaveSettings({
         probeToken: probeToken.trim() || serverConfig.probeToken,
+        probeAutoUpdate,
         persistenceMode,
         cacheDir: cacheDir.trim() || '/config/cache',
         inferDeviceNames,
@@ -1170,6 +1177,26 @@ export function SettingsView({
                       )}
                     </button>
                   </div>
+                </div>
+
+                {/* Automatic Router Script Updates */}
+                <div className="px-5 sm:px-6 py-5">
+                  <label className="flex items-start justify-between gap-4 cursor-pointer">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium">Automatic Router Script Updates</div>
+                      <p className="text-xs app-text-muted mt-0.5 leading-relaxed">
+                        Automatically detect when the connected router agent is running an older
+                        script and push verified updates over the live WebSocket connection.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      data-testid="probe-auto-update-toggle"
+                      checked={probeAutoUpdate}
+                      onChange={(e) => setProbeAutoUpdate(e.target.checked)}
+                      className="mt-1 h-4 w-4 rounded text-sky-500 focus:ring-sky-500 shrink-0"
+                    />
+                  </label>
                 </div>
 
                 {/* Traffic History Storage */}

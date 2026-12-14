@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Loader2, RefreshCw, X } from 'lucide-react';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { OverviewView } from './components/OverviewView';
@@ -827,6 +828,39 @@ export default function App() {
     await handleSaveSettings({ speedTestScheduleIntervalMin: intervalMin });
   };
 
+  const [dismissedProbeUpdateKey, setDismissedProbeUpdateKey] = useState<string>('');
+  const [triggeringProbeUpdate, setTriggeringProbeUpdate] = useState(false);
+
+  const handleTriggerProbeUpdate = async (): Promise<{
+    ok: boolean;
+    error?: string;
+    code?: string;
+  }> => {
+    setTriggeringProbeUpdate(true);
+    try {
+      const res = await fetch('/api/probe/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res
+        .json()
+        .catch(() => ({ ok: false, error: 'Unable to parse server response' }));
+      if (data?.delta) {
+        applyUserDelta(data.delta);
+      }
+      return {
+        ok: Boolean(res.ok && data?.ok),
+        error: typeof data?.error === 'string' ? data.error : undefined,
+        code: typeof data?.code === 'string' ? data.code : undefined,
+      };
+    } catch {
+      return { ok: false, error: 'Network error communicating with OrbiFlow server.' };
+    } finally {
+      setTriggeringProbeUpdate(false);
+    }
+  };
+
   const [nowTick, setNowTick] = useState(() => Date.now());
   const lastSampleClockRef = useRef<{ sampleTs: number; receivedAt: number }>({
     sampleTs: 0,
@@ -937,6 +971,76 @@ export default function App() {
         />
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+          {(() => {
+            const p = snapshot.probe;
+            const isLive = p.connected && p.mode === 'live';
+            const isUpdating = p.updateState === 'updating' || triggeringProbeUpdate;
+            const isError = p.updateState === 'error';
+            const showStrip =
+              activeTab !== 'setup' &&
+              (isUpdating || (isLive && (p.updateAvailable || isError)));
+            if (!showStrip) return null;
+            const dismissKey = `${p.scriptHash || 'legacy'}:${p.latestScriptHash || ''}:${p.updateState || 'idle'}`;
+            if (!isUpdating && dismissedProbeUpdateKey === dismissKey) return null;
+            return (
+              <div
+                data-testid="probe-update-banner"
+                className="mb-4 app-surface border rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {isUpdating ? (
+                    <Loader2 className="h-4 w-4 text-sky-500 animate-spin shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertCircle
+                      className={`h-4 w-4 shrink-0 ${isError ? 'text-rose-500' : 'text-amber-500'}`}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate">
+                    {isUpdating
+                      ? p.updateMessage || `Updating router script to v${p.latestScriptVersion || ''}...`
+                      : isError
+                        ? p.updateMessage || 'Router script update failed.'
+                        : p.selfUpdateSupported
+                          ? `Router script update available (${p.scriptVersion ? `v${p.scriptVersion}` : 'outdated'} → v${p.latestScriptVersion || ''}).`
+                          : `Outdated router script detected — run a one-time SSH update to enable automatic updates.`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {!isUpdating && p.selfUpdateSupported && (
+                    <button
+                      type="button"
+                      onClick={() => void handleTriggerProbeUpdate()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg app-btn-primary text-xs font-semibold"
+                    >
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      <span>Update Now</span>
+                    </button>
+                  )}
+                  {!isUpdating && !p.selfUpdateSupported && featureVisibility.agent && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('setup', 'list', '')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg app-btn-primary text-xs font-semibold"
+                    >
+                      <span>Update via SSH</span>
+                    </button>
+                  )}
+                  {!isUpdating && (
+                    <button
+                      type="button"
+                      aria-label="Dismiss update notice"
+                      onClick={() => setDismissedProbeUpdateKey(dismissKey)}
+                      className="p-1 rounded-lg app-text-muted hover:text-current transition-colors"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           {activeTab === 'overview' && (
             <OverviewView
               snapshot={snapshot}
@@ -1034,6 +1138,12 @@ export default function App() {
             <SetupView
               defaultToken={snapshot.serverConfig.probeToken}
               defaultDhcpLeasesPath={snapshot.serverConfig.dhcpLeasesPath}
+              probe={snapshot.probe}
+              probeAutoUpdate={snapshot.serverConfig.probeAutoUpdate !== false}
+              onToggleAutoUpdate={async (enabled) => {
+                await handleSaveSettings({ probeAutoUpdate: enabled });
+              }}
+              onTriggerProbeUpdate={handleTriggerProbeUpdate}
             />
           )}
 

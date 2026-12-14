@@ -1972,10 +1972,14 @@ test('TrafficMonitorEngine measures WAN ping against WAN IP with 0-decimal round
   assert.equal(r2.dashboard.topology?.wan?.pingMs, 2);
   assert.equal(r2.dashboard.topology?.wan?.pingTarget, '73.162.48.214');
 
-  // Server ICMP ping to the WAN IP is rounded to 0 decimal places and takes precedence over router loopback ping
+  // Server ICMP ping to the WAN IP is rounded to 0 decimal places for >=1ms and takes precedence over router loopback ping
   engine.setServerWanPing(3.6, '73.162.48.214', now + 4_000);
   assert.equal(engine.getSnapshot().topology?.wan?.pingMs, 4);
   assert.equal(engine.getSnapshot().topology?.wan?.pingTarget, '73.162.48.214');
+
+  // Sub-millisecond ping (<1ms) preserves fractional value so UI renders "<1ms" instead of rounding to 1
+  engine.setServerWanPing(0.84, '73.162.48.214', now + 5_000);
+  assert.equal(engine.getSnapshot().topology?.wan?.pingMs, 0.84);
 });
 
 test('TrafficMonitorEngine mergeFromStorage copies disk history/rollups/flowHistory into memory without overwriting newer RAM samples', () => {
@@ -2190,6 +2194,268 @@ test('TrafficMonitorEngine records speed test results, compares against ISP plan
   engine.clearSpeedTestHistory();
   assert.equal(engine.getSnapshot().speedTestHistory.length, 0);
 });
+
+test('canonical probe script hash is stable across per-router configs and matches agent/orbi_probe.py', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { generatePythonProbe, getCanonicalProbeScriptInfo } = await import('./probeTemplates');
+
+  const info = getCanonicalProbeScriptInfo();
+  assert.match(info.version, /^\d+\.\d+\.\d+$/);
+  assert.match(info.hash, /^[0-9a-f]{16}$/);
+
+  const scriptA = generatePythonProbe({
+    wsUrl: 'ws://192.168.1.10:3000/ws/ingest',
+    httpUrl: 'http://192.168.1.10:3000/api/ingest',
+    token: 'tok-alpha',
+    iface: 'eth0',
+    intervalSec: 3,
+    probeId: 'orbi-a',
+    dhcpLeasesPath: '/tmp/dhcp.leases',
+  });
+  const scriptB = generatePythonProbe({
+    wsUrl: 'wss://collector.lan:8443/ws/ingest',
+    httpUrl: 'https://collector.lan:8443/api/ingest',
+    token: 'tok-beta-different',
+    iface: 'wan0',
+    intervalSec: 5,
+    probeId: 'orbi-b',
+    dhcpLeasesPath: '/var/lib/misc/dnsmasq.leases',
+  });
+
+  assert.ok(scriptA.includes(`PROBE_VERSION = "${info.version}"`));
+  assert.ok(scriptA.includes(`PROBE_HASH = "${info.hash}"`));
+  assert.ok(scriptB.includes(`PROBE_VERSION = "${info.version}"`));
+  assert.ok(scriptB.includes(`PROBE_HASH = "${info.hash}"`));
+  assert.equal(scriptA.includes('import urllib'), false);
+  assert.equal(scriptA.includes('import argparse'), false);
+
+  const standalone = fs.readFileSync(path.resolve(process.cwd(), 'agent/orbi_probe.py'), 'utf8');
+  assert.ok(standalone.includes(`PROBE_VERSION = "${info.version}"`));
+  assert.ok(standalone.includes(`PROBE_HASH = "${info.hash}"`));
+  assert.equal(standalone.includes('import urllib'), false);
+  assert.equal(standalone.includes('import argparse'), false);
+});
+
+test('TrafficMonitorEngine detects legacy/outdated router scripts and tracks self-update restart cleanly', async () => {
+  const { getCanonicalProbeScriptInfo } = await import('./probeTemplates');
+  const latest = getCanonicalProbeScriptInfo();
+  const engine = new TrafficMonitorEngine();
+
+  // Default serverConfig enables automatic router script updates
+  assert.equal(engine.getSnapshot().serverConfig.probeAutoUpdate, true);
+
+  // Simulator snapshots must never flag a router script update
+  engine.setSimulatorAvailable(true);
+  engine.setSimulatorEnabled(true);
+  engine.ingest({
+    probeId: 'sim-router',
+    timestamp: 1_760_000_000_000,
+    source: 'simulator',
+    iface: { iface: 'eth0', rxBytes: 1000, txBytes: 500 },
+    arp: [],
+    flows: [],
+  });
+  assert.equal(engine.getSnapshot().probe.updateAvailable, false);
+
+  // Legacy live probe (no scriptHash / selfUpdateSupported) is detected as outdated without OTA support
+  const legacyStatus = engine.recordProbeHello({
+    probeId: 'router-wan',
+    iface: 'eth0',
+  });
+  assert.equal(legacyStatus.updateAvailable, true);
+  assert.equal(legacyStatus.selfUpdateSupported, false);
+
+  // Outdated OTA-capable probe is detected with selfUpdateSupported=true
+  const outdatedStatus = engine.recordProbeHello({
+    probeId: 'router-wan',
+    iface: 'eth0',
+    scriptVersion: '2.3.0',
+    scriptHash: '0000000000000000',
+    selfUpdateSupported: true,
+    scriptPath: '/opt/bin/orbi_probe.py',
+  });
+  assert.equal(outdatedStatus.updateAvailable, true);
+  assert.equal(outdatedStatus.selfUpdateSupported, true);
+  assert.equal(outdatedStatus.scriptVersion, '2.3.0');
+
+  // Entering updating state suppresses false agent_offline alerts during in-place restart
+  engine.setProbeUpdateState('updating', `Updating to v${latest.version}...`);
+  const offlineAlerts = engine.markProbeDisconnected('router-wan', 1_760_000_005_000);
+  assert.equal(offlineAlerts.length, 0);
+  assert.equal(engine.getSnapshot().probe.updateState, 'updating');
+
+  // Reconnecting with latest hash completes update cleanly
+  const updatedStatus = engine.recordProbeHello(
+    {
+      probeId: 'router-wan',
+      iface: 'eth0',
+      scriptVersion: latest.version,
+      scriptHash: latest.hash,
+      selfUpdateSupported: true,
+      scriptPath: '/opt/bin/orbi_probe.py',
+    },
+    1_760_000_007_000
+  );
+  assert.equal(updatedStatus.updateAvailable, false);
+  assert.equal(updatedStatus.updateState, 'updated');
+  assert.equal(updatedStatus.lastUpdateAt, 1_760_000_007_000);
+});
+
+test('generated Python 3 probe rejects tampered update and applies verified OTA self-update in-place', async () => {
+  const { spawn } = await import('node:child_process');
+  const crypto = await import('node:crypto');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { WebSocketServer } = await import('ws');
+  const { generatePythonProbe, getCanonicalProbeScriptInfo } = await import('./probeTemplates');
+
+  const latest = getCanonicalProbeScriptInfo();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbiflow-selfupdate-'));
+  const scriptPath = path.join(tmpDir, 'orbi_probe.py');
+  const pidPath = path.join(tmpDir, 'orbi_probe.pid');
+  const testToken = 'of_test_self_update_token';
+
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+  const address = wss.address();
+  assert.ok(address && typeof address === 'object');
+  const wsUrl = `ws://127.0.0.1:${address.port}/ws/ingest`;
+  const httpUrl = `http://127.0.0.1:${address.port}/api/ingest`;
+
+  const updatedScript = generatePythonProbe({
+    wsUrl,
+    httpUrl,
+    token: testToken,
+    iface: 'lo',
+    intervalSec: 1,
+    probeId: 'router-selfupdate-test',
+  });
+  const outdatedScript = updatedScript
+    .replace(`PROBE_VERSION = "${latest.version}"`, 'PROBE_VERSION = "2.3.0"')
+    .replace(`PROBE_HASH = "${latest.hash}"`, 'PROBE_HASH = "0000000000000000"');
+  fs.writeFileSync(scriptPath, outdatedScript, { mode: 0o755 });
+
+  const child = spawn('python3', [scriptPath, '--interval', '1', '--log-level', 'error', '--pid-file', pidPath], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const initialPid = child.pid;
+  assert.ok(initialPid && initialPid > 0);
+
+  let stderrBuf = '';
+  child.stderr.on('data', (chunk) => {
+    stderrBuf += chunk.toString();
+  });
+
+  try {
+    const result = await new Promise<{
+      firstHello: Record<string, unknown>;
+      tamperAck: Record<string, unknown>;
+      restartAck: Record<string, unknown>;
+      secondHello: Record<string, unknown>;
+    }>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`Self-update E2E test timed out. stderr=${stderrBuf}`));
+      }, 15_000);
+
+      let firstHello: Record<string, unknown> | null = null;
+      let tamperAck: Record<string, unknown> | null = null;
+      let restartAck: Record<string, unknown> | null = null;
+      let phase: 'wait-first-hello' | 'wait-tamper-ack' | 'wait-restart-ack' | 'wait-second-hello' =
+        'wait-first-hello';
+
+      wss.on('connection', (ws, req) => {
+        assert.equal(req.headers['x-probe-token'], testToken);
+        ws.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+          if (phase === 'wait-first-hello' && msg.type === 'probe:hello') {
+            firstHello = msg;
+            phase = 'wait-tamper-ack';
+            // 1. Send tampered SHA-256 first -> must be rejected without touching disk
+            ws.send(
+              JSON.stringify({
+                type: 'probe:update',
+                version: latest.version,
+                hash: latest.hash,
+                sha256: 'f'.repeat(64),
+                script: updatedScript,
+              })
+            );
+            return;
+          }
+          if (phase === 'wait-tamper-ack' && msg.type === 'probe:update-ack') {
+            tamperAck = msg;
+            phase = 'wait-restart-ack';
+            // 2. Send valid SHA-256 -> must verify, atomically replace disk file, ack restarting, and re-exec
+            const validSha = crypto.createHash('sha256').update(updatedScript, 'utf8').digest('hex');
+            ws.send(
+              JSON.stringify({
+                type: 'probe:update',
+                version: latest.version,
+                hash: latest.hash,
+                sha256: validSha,
+                script: updatedScript,
+              })
+            );
+            return;
+          }
+          if (phase === 'wait-restart-ack' && msg.type === 'probe:update-ack') {
+            restartAck = msg;
+            phase = 'wait-second-hello';
+            return;
+          }
+          if (phase === 'wait-second-hello' && msg.type === 'probe:hello') {
+            clearTimeout(timer);
+            resolve({
+              firstHello: firstHello!,
+              tamperAck: tamperAck!,
+              restartAck: restartAck!,
+              secondHello: msg,
+            });
+          }
+        });
+      });
+    });
+
+    assert.equal(result.firstHello.scriptVersion, '2.3.0');
+    assert.equal(result.firstHello.scriptHash, '0000000000000000');
+    assert.equal(result.firstHello.selfUpdateSupported, true);
+
+    assert.equal(result.tamperAck.status, 'error');
+    assert.match(String(result.tamperAck.error || ''), /checksum/i);
+
+    assert.equal(result.restartAck.status, 'restarting');
+    assert.equal(result.secondHello.scriptVersion, latest.version);
+    assert.equal(result.secondHello.scriptHash, latest.hash);
+    assert.equal(result.secondHello.selfUpdateSupported, true);
+
+    // Verify file on disk was atomically updated and PID stayed identical via os.execv
+    const diskContent = fs.readFileSync(scriptPath, 'utf8');
+    assert.ok(diskContent.includes(`PROBE_HASH = "${latest.hash}"`));
+    const recordedPid = Number(fs.readFileSync(pidPath, 'utf8').trim());
+    assert.equal(recordedPid, initialPid);
+  } finally {
+    child.kill('SIGTERM');
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore already exited
+        }
+        resolve();
+      }, 2000);
+      child.once('exit', () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

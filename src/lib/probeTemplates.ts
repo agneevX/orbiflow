@@ -8,7 +8,94 @@ export interface ProbeConfigOptions {
   dhcpLeasesPath?: string;
 }
 
-export function generatePythonProbe(cfg: ProbeConfigOptions): string {
+export interface CanonicalProbeScriptInfo {
+  version: string;
+  hash: string;
+}
+
+export const PROBE_SCRIPT_VERSION = '2.4.0';
+
+const SHA256_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+function sha256Hex(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((n) => n.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+function buildPythonProbeTemplate(cfg: ProbeConfigOptions, probeHash: string): string {
   return `#!/usr/bin/env python3
 """
 OrbiFlow Low-CPU Router Traffic Collector
@@ -40,6 +127,7 @@ try:
     import fcntl
 except ImportError:
     fcntl = None
+import hashlib
 import json
 import os
 import re
@@ -55,6 +143,8 @@ except ImportError:
     threading = None
 import time
 
+PROBE_VERSION = ${JSON.stringify(PROBE_SCRIPT_VERSION)}
+PROBE_HASH = ${JSON.stringify(probeHash)}
 WS_URL = ${JSON.stringify(cfg.wsUrl)}
 AUTH_TOKEN = ${JSON.stringify(cfg.token)}
 WAN_IFACE = ${JSON.stringify(cfg.iface)}
@@ -934,6 +1024,10 @@ def read_wan_ping(ping_bin, targets=()):
                 if num:
                     val = float(num)
                     if 0.0 <= val <= 10000.0:
+                        if marker == "time<" and val <= 1.0:
+                            return 0.5, target
+                        if val < 1.0:
+                            return min(0.99, round(val, 2)), target
                         return int(round(val)), target
         except Exception:
             continue
@@ -1063,21 +1157,100 @@ def read_wan_details(wan_iface, ip_bin, ifconfig_bin, nvram_bin, ping_bin=None):
     return res
 
 
+def _parse_satinfo_speed_mbps(val):
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        if val <= 0:
+            return None
+        scaled = (val / 1000.0) if val >= 100000 else float(val)
+        return int(round(scaled)) if 0 < scaled <= 20000 else None
+    s = str(val).strip()
+    if not s:
+        return None
+    # 1. Prefer explicit bitrate units first so band labels like "5G 866Mbps" never match "5G" as 5 Gbps
+    m = re.search(r"(\\d+(?:\\.\\d+)?)\\s*(gbps|gb/s|gbit/s|mbps|mb/s|mbit/s|kbps|kb/s|kbit/s)\\b", s, re.I)
+    if not m:
+        m = re.search(r"(\\d+(?:\\.\\d+)?)\\s*([mk])\\b", s, re.I) or re.match(r"^(\\d+(?:\\.\\d+)?)\\s*(g)$", s, re.I)
+    num_val = None
+    if m:
+        try:
+            n = float(m.group(1))
+            u = m.group(2).lower()
+            if n > 0:
+                if u.startswith("g"):
+                    num_val = n * 1000.0
+                elif u.startswith("k"):
+                    num_val = n / 1000.0
+                else:
+                    num_val = n
+        except ValueError:
+            num_val = None
+    else:
+        m2 = re.search(r"(\\d+(?:\\.\\d+)?)", s)
+        if m2:
+            try:
+                n = float(m2.group(1))
+                if n > 0:
+                    num_val = (n / 1000.0) if n >= 100000 else n
+            except ValueError:
+                num_val = None
+    if num_val is not None and 0 < num_val <= 20000:
+        return int(round(num_val))
+    return None
+
+
 def _normalize_satinfo_item(rec):
     if not isinstance(rec, dict):
         return None
-    raw_mac = rec.get("mac") or rec.get("MAC") or rec.get("mac_addr") or rec.get("macAddress") or rec.get("al_mac") or ""
-    raw_ip = rec.get("ip") or rec.get("IP") or rec.get("ip_addr") or rec.get("ipAddress") or rec.get("host") or ""
-    raw_name = rec.get("name") or rec.get("device_name") or rec.get("deviceName") or rec.get("hostname") or ""
-    raw_model = rec.get("model") or rec.get("model_name") or rec.get("modelName") or ""
+    norm_rec = {}
+    for k, v in rec.items():
+        norm_rec[k] = v
+        if isinstance(k, str):
+            nk = k.strip().lower().replace(" ", "_").replace("-", "_")
+            if nk not in norm_rec:
+                norm_rec[nk] = v
+    raw_mac = (
+        norm_rec.get("mac")
+        or norm_rec.get("mac_address")
+        or norm_rec.get("mac_addr")
+        or norm_rec.get("macaddress")
+        or norm_rec.get("al_mac")
+        or norm_rec.get("bridge_mac")
+        or norm_rec.get("backhaul_mac")
+        or ""
+    )
+    raw_ip = (
+        norm_rec.get("ip")
+        or norm_rec.get("ip_address")
+        or norm_rec.get("ip_addr")
+        or norm_rec.get("ipaddress")
+        or norm_rec.get("host")
+        or ""
+    )
+    raw_name = (
+        norm_rec.get("name")
+        or norm_rec.get("device_name")
+        or norm_rec.get("devicename")
+        or norm_rec.get("hostname")
+        or ""
+    )
+    raw_model = (
+        norm_rec.get("model")
+        or norm_rec.get("model_name")
+        or norm_rec.get("modelname")
+        or ""
+    )
     bh_raw = (
-        rec.get("backhaul_type")
-        or rec.get("backhaulType")
-        or rec.get("conn_type")
-        or rec.get("connection_type")
-        or rec.get("link_type")
-        or rec.get("type")
-        or rec.get("backhaul")
+        norm_rec.get("backhaul_type")
+        or norm_rec.get("backhaul_conntype")
+        or norm_rec.get("backhaul_conn_type")
+        or norm_rec.get("backhaultype")
+        or norm_rec.get("conn_type")
+        or norm_rec.get("connection_type")
+        or norm_rec.get("link_type")
+        or norm_rec.get("type")
+        or norm_rec.get("backhaul")
         or ""
     )
     bh_str = str(bh_raw).strip().lower()
@@ -1085,7 +1258,7 @@ def _normalize_satinfo_item(rec):
         bh_type = "ethernet"
     elif any(tok in bh_str for tok in ("wifi", "wi-fi", "wireless", "5g", "2.4g", "6g", "ath", "wlan", "radio")):
         bh_type = "wifi"
-    elif rec.get("rssi") is not None or rec.get("signal") is not None:
+    elif norm_rec.get("rssi") is not None or norm_rec.get("signal") is not None:
         bh_type = "wifi"
     else:
         return None
@@ -1102,20 +1275,27 @@ def _normalize_satinfo_item(rec):
     if not ("mac" in entry or "ip" in entry or "name" in entry):
         return None
 
-    for key in ("link_rate", "linkRate", "phyrate", "phy_rate", "backhaul_speed", "speed", "tx_rate"):
-        val = rec.get(key)
-        if val is not None:
-            digits = "".join(ch for ch in str(val) if ch.isdigit() or ch == ".")
-            if digits:
-                try:
-                    num = int(round(float(digits)))
-                    if num > 0:
-                        entry["backhaulSpeedMbps"] = num
-                        break
-                except ValueError:
-                    pass
+    best_speed = 0
+    for key in (
+        "link_rate",
+        "linkrate",
+        "phyrate",
+        "phy_rate",
+        "backhaul_link_rate",
+        "backhaul_speed",
+        "speed",
+        "tx_rate",
+        "rx_rate",
+        "rate",
+    ):
+        cand = _parse_satinfo_speed_mbps(norm_rec.get(key))
+        if cand and cand > best_speed:
+            best_speed = cand
+    if best_speed > 0:
+        entry["backhaulSpeedMbps"] = best_speed
+
     for key in ("rssi", "signal", "signal_dbm", "backhaul_rssi"):
-        val = rec.get(key)
+        val = norm_rec.get(key)
         if val is not None:
             s = str(val).strip()
             num_s = ""
@@ -1131,15 +1311,81 @@ def _normalize_satinfo_item(rec):
                     break
                 except ValueError:
                     pass
-    status_val = rec.get("backhaul_status") or rec.get("backhaulStatus") or rec.get("link_status") or rec.get("status")
+    status_val = (
+        norm_rec.get("backhaul_status")
+        or norm_rec.get("backhaulstatus")
+        or norm_rec.get("link_status")
+        or norm_rec.get("status")
+    )
     if isinstance(status_val, str) and status_val.strip():
         entry["backhaulStatus"] = status_val.strip()
     if bh_str and any(b in bh_str for b in ("2.4", "5g", "6g")):
         entry["band"] = str(bh_raw).strip()
+    bh_mac = norm_rec.get("backhaul_mac") or norm_rec.get("bridge_mac")
+    if isinstance(bh_mac, str) and bh_mac.strip().count(":") == 5:
+        entry["_matchMacs"] = [bh_mac.strip().lower()]
     return entry
 
 
-def read_satelliteinfo_wifi(satinfo_bin):
+def _read_backhaul_sta_rates(wifi_ifaces, wifi_tool, wifi_meta):
+    rates_by_mac = {}
+    if not wifi_ifaces or not wifi_tool:
+        return rates_by_mac
+    tool_kind, tool_bin = wifi_tool
+    meta_map = wifi_meta or {}
+    bh_ifaces = [w for w in wifi_ifaces if meta_map.get(w, {}).get("is_backhaul")]
+    for wif in bh_ifaces:
+        if tool_kind == "wlanconfig":
+            try:
+                out = subprocess.check_output(
+                    [tool_bin, wif, "list", "sta"],
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                ).decode("utf-8", errors="ignore")
+                tx_idx, rx_idx = 3, 4
+                for raw in out.splitlines():
+                    parts = raw.split()
+                    if not parts:
+                        continue
+                    if parts[0].upper() == "ADDR":
+                        upper_cols = [c.upper() for c in parts]
+                        if "TXRATE" in upper_cols:
+                            tx_idx = upper_cols.index("TXRATE")
+                        if "RXRATE" in upper_cols:
+                            rx_idx = upper_cols.index("RXRATE")
+                        continue
+                    if len(parts) >= 5 and parts[0].count(":") == 5:
+                        mac = parts[0].lower()
+                        tx_m = _parse_satinfo_speed_mbps(parts[tx_idx]) if tx_idx < len(parts) else None
+                        rx_m = _parse_satinfo_speed_mbps(parts[rx_idx]) if rx_idx < len(parts) else None
+                        best = max(tx_m or 0, rx_m or 0)
+                        if best > rates_by_mac.get(mac, 0):
+                            rates_by_mac[mac] = best
+            except Exception:
+                pass
+        elif tool_kind == "iw":
+            try:
+                out = subprocess.check_output(
+                    [tool_bin, "dev", wif, "station", "dump"],
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                ).decode("utf-8", errors="ignore")
+                cur_mac = None
+                for raw in out.splitlines():
+                    line = raw.strip()
+                    if line.startswith("Station "):
+                        parts = line.split()
+                        cur_mac = parts[1].lower() if len(parts) >= 2 and parts[1].count(":") == 5 else None
+                    elif cur_mac and (line.startswith("tx bitrate:") or line.startswith("rx bitrate:")):
+                        cand = _parse_satinfo_speed_mbps(line.split(":", 1)[1].strip())
+                        if cand and cand > rates_by_mac.get(cur_mac, 0):
+                            rates_by_mac[cur_mac] = cand
+            except Exception:
+                pass
+    return rates_by_mac
+
+
+def read_satelliteinfo_wifi(satinfo_bin, wifi_ifaces=None, wifi_tool=None, wifi_meta=None):
     if not satinfo_bin:
         return []
     try:
@@ -1153,6 +1399,7 @@ def read_satelliteinfo_wifi(satinfo_bin):
     if not out:
         return []
 
+    res = []
     # Try JSON format first (Orbi stock/Voxel firmware outputs JSON array/object)
     start_idx = -1
     for idx_c, ch in enumerate(out):
@@ -1168,41 +1415,60 @@ def read_satelliteinfo_wifi(satinfo_bin):
                 items = parsed.get("satellites") or parsed.get("data") or [parsed]
             else:
                 items = []
-            res = []
             for item in items:
                 norm = _normalize_satinfo_item(item)
                 if norm:
                     res.append(norm)
-            if res:
-                return res
         except Exception:
-            pass
+            res = []
 
-    # Fallback: key-value text blocks
-    res = []
-    cur = {}
-    for raw in out.splitlines():
-        line = raw.strip()
-        if not line:
-            norm = _normalize_satinfo_item(cur)
-            if norm:
-                res.append(norm)
-            cur = {}
-            continue
-        sep = ":" if ":" in line else ("=" if "=" in line else None)
-        if sep:
-            k, v = line.split(sep, 1)
-            key = k.strip().lower().replace(" ", "_").replace("-", "_")
-            val = v.strip().strip('"').strip("'").rstrip(",")
-            if key in ("mac", "ip") and key in cur:
+    if not res:
+        # Fallback: key-value text blocks
+        cur = {}
+        for raw in out.splitlines():
+            line = raw.strip()
+            if not line:
                 norm = _normalize_satinfo_item(cur)
                 if norm:
                     res.append(norm)
                 cur = {}
-            cur[key] = val
-    norm = _normalize_satinfo_item(cur)
-    if norm:
-        res.append(norm)
+                continue
+            sep = ":" if ":" in line else ("=" if "=" in line else None)
+            if sep:
+                k, v = line.split(sep, 1)
+                key = k.strip().lower().replace(" ", "_").replace("-", "_")
+                val = v.strip().strip('"').strip("'").rstrip(",")
+                if key in ("mac", "ip") and key in cur:
+                    norm = _normalize_satinfo_item(cur)
+                    if norm:
+                        res.append(norm)
+                    cur = {}
+                cur[key] = val
+        norm = _normalize_satinfo_item(cur)
+        if norm:
+            res.append(norm)
+
+    # Enrich Wi-Fi satellites from router's own backhaul AP radio stations when satelliteinfo omits/under-reports link rate
+    wifi_sats = [s for s in res if s.get("backhaulType") == "wifi"]
+    if wifi_sats and wifi_ifaces and wifi_tool:
+        sta_rates = _read_backhaul_sta_rates(wifi_ifaces, wifi_tool, wifi_meta)
+        if sta_rates:
+            for s in wifi_sats:
+                cand_macs = []
+                if s.get("mac"):
+                    cand_macs.append(s["mac"])
+                cand_macs.extend(s.get("_matchMacs") or [])
+                best_sta = 0
+                for cm in cand_macs:
+                    if cm in sta_rates and sta_rates[cm] > best_sta:
+                        best_sta = sta_rates[cm]
+                if best_sta == 0 and len(wifi_sats) == 1 and len(sta_rates) == 1:
+                    best_sta = next(iter(sta_rates.values()))
+                if best_sta > s.get("backhaulSpeedMbps", 0):
+                    s["backhaulSpeedMbps"] = best_sta
+
+    for s in res:
+        s.pop("_matchMacs", None)
     return res
 
 
@@ -2282,6 +2548,9 @@ def fast_ws_mask(payload, mask):
     )
 
 
+MAX_INCOMING_FRAME_BYTES = 512 * 1024
+
+
 class MiniWebSocket:
     def __init__(self, url, token):
         scheme, host, port, path = parse_ws_url(url)
@@ -2291,8 +2560,10 @@ class MiniWebSocket:
         self.use_tls = scheme == "wss"
         self.token = token
         self.sock = None
+        self._rx_buf = bytearray()
 
     def connect(self):
+        self._rx_buf = bytearray()
         raw = create_tcp_connection(self.host, self.port, timeout=8)
         if self.use_tls:
             import ssl
@@ -2310,24 +2581,159 @@ class MiniWebSocket:
             f"X-Probe-Token: {self.token}\\r\\n\\r\\n"
         )
         raw.sendall(req.encode("utf-8"))
-        resp = raw.recv(4096).decode("utf-8", errors="ignore")
+        hdr_buf = bytearray()
+        while b"\\r\\n\\r\\n" not in hdr_buf:
+            chunk = raw.recv(4096)
+            if not chunk:
+                break
+            hdr_buf.extend(chunk)
+            if len(hdr_buf) > 16384:
+                break
+        if b"\\r\\n\\r\\n" in hdr_buf:
+            hdr_bytes, extra = hdr_buf.split(b"\\r\\n\\r\\n", 1)
+            self._rx_buf.extend(extra)
+        else:
+            hdr_bytes = bytes(hdr_buf)
+        resp = hdr_bytes.decode("utf-8", errors="ignore")
         if "101 Switching Protocols" not in resp:
             raw.close()
             first_line = resp.splitlines()[0] if resp.splitlines() else "empty response"
             raise ConnectionError(f"WebSocket handshake failed: {first_line}")
         self.sock = raw
 
-    def send_json(self, obj):
-        payload = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    def _send_frame(self, opcode, payload=b""):
         mask = os.urandom(4)
         length = len(payload)
+        first = 0x80 | (opcode & 0x0F)
         if length < 126:
-            header = struct.pack("!BB4s", 0x81, 0x80 | length, mask)
+            header = struct.pack("!BB4s", first, 0x80 | length, mask)
         elif length < 65536:
-            header = struct.pack("!BBH4s", 0x81, 0x80 | 126, length, mask)
+            header = struct.pack("!BBH4s", first, 0x80 | 126, length, mask)
         else:
-            header = struct.pack("!BBQ4s", 0x81, 0x80 | 127, length, mask)
+            header = struct.pack("!BBQ4s", first, 0x80 | 127, length, mask)
         self.sock.sendall(header + fast_ws_mask(payload, mask))
+
+    def send_json(self, obj):
+        payload = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        self._send_frame(0x1, payload)
+
+    def _has_buffered_or_readable(self, timeout=0.0):
+        if self.sock is None:
+            return False
+        if len(self._rx_buf) > 0:
+            return True
+        pending_fn = getattr(self.sock, "pending", None)
+        if callable(pending_fn):
+            try:
+                if pending_fn() > 0:
+                    return True
+            except OSError:
+                pass
+        try:
+            r, _, _ = select.select([self.sock], [], [], max(0.0, timeout))
+            return bool(r)
+        except (OSError, ValueError):
+            return False
+
+    def _recv_exact(self, n, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while len(self._rx_buf) < n:
+            if self.sock is None:
+                raise ConnectionError("WebSocket is not connected")
+            pending = 0
+            pending_fn = getattr(self.sock, "pending", None)
+            if callable(pending_fn):
+                try:
+                    pending = pending_fn()
+                except OSError:
+                    pending = 0
+            if pending <= 0:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError("WebSocket frame read timeout")
+                r, _, _ = select.select([self.sock], [], [], rem)
+                if not r:
+                    raise TimeoutError("WebSocket frame read timeout")
+            want = min(65536, max(4096, n - len(self._rx_buf)))
+            chunk = self.sock.recv(want)
+            if not chunk:
+                raise ConnectionError("WebSocket closed by server")
+            self._rx_buf.extend(chunk)
+        out = bytes(self._rx_buf[:n])
+        del self._rx_buf[:n]
+        return out
+
+    def _read_one_frame(self, timeout=5.0):
+        hdr = self._recv_exact(2, timeout=timeout)
+        b0, b1 = hdr[0], hdr[1]
+        fin = bool(b0 & 0x80)
+        opcode = b0 & 0x0F
+        masked = bool(b1 & 0x80)
+        length = b1 & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", self._recv_exact(2, timeout=timeout))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", self._recv_exact(8, timeout=timeout))[0]
+        if length > MAX_INCOMING_FRAME_BYTES:
+            self.close()
+            raise ConnectionError(f"Incoming WebSocket frame too large: {length} bytes")
+        mask_key = self._recv_exact(4, timeout=timeout) if masked else None
+        payload = self._recv_exact(length, timeout=timeout) if length > 0 else b""
+        if masked and mask_key:
+            payload = fast_ws_mask(payload, mask_key)
+        return fin, opcode, payload
+
+    def poll_messages(self, timeout=0.0):
+        messages = []
+        if not self._has_buffered_or_readable(timeout):
+            return messages
+        frag_chunks = []
+        in_text_frag = False
+        while True:
+            fin, opcode, payload = self._read_one_frame(timeout=5.0)
+            if opcode == 0x8:
+                try:
+                    self._send_frame(0x8, b"")
+                except OSError:
+                    pass
+                self.close()
+                raise ConnectionError("Server closed WebSocket")
+            elif opcode == 0x9:
+                try:
+                    self._send_frame(0xA, payload[:125])
+                except OSError:
+                    pass
+            elif opcode == 0xA:
+                pass
+            elif opcode == 0x1:
+                if fin:
+                    try:
+                        parsed = json.loads(payload.decode("utf-8"))
+                        if isinstance(parsed, dict):
+                            messages.append(parsed)
+                    except (UnicodeDecodeError, ValueError):
+                        pass
+                else:
+                    frag_chunks = [payload]
+                    in_text_frag = True
+            elif opcode == 0x0 and in_text_frag:
+                frag_chunks.append(payload)
+                if sum(len(c) for c in frag_chunks) > MAX_INCOMING_FRAME_BYTES:
+                    self.close()
+                    raise ConnectionError("Fragmented WebSocket message too large")
+                if fin:
+                    joined = b"".join(frag_chunks)
+                    frag_chunks = []
+                    in_text_frag = False
+                    try:
+                        parsed = json.loads(joined.decode("utf-8"))
+                        if isinstance(parsed, dict):
+                            messages.append(parsed)
+                    except (UnicodeDecodeError, ValueError):
+                        pass
+            if not in_text_frag and not self._has_buffered_or_readable(0.0):
+                break
+        return messages
 
     def close(self):
         if self.sock:
@@ -2336,6 +2742,112 @@ class MiniWebSocket:
             except OSError:
                 pass
             self.sock = None
+        self._rx_buf = bytearray()
+
+
+def apply_self_update(msg, cfg, logger, ws, lock_fd):
+    """Verify SHA-256 + Python syntax, atomically replace this script, and re-exec in-place."""
+    target_version = str(msg.get("version") or "")
+    target_hash = str(msg.get("hash") or "")
+    expected_sha = str(msg.get("sha256") or "").strip().lower()
+    script_text = msg.get("script")
+
+    def send_error(err_text):
+        logger.error(f"Self-update rejected: {err_text}")
+        try:
+            ws.send_json({
+                "type": "probe:update-ack",
+                "probeId": cfg["probe_id"],
+                "status": "error",
+                "version": target_version,
+                "hash": target_hash,
+                "error": str(err_text)[:240],
+            })
+        except Exception:
+            pass
+
+    if not isinstance(script_text, str):
+        send_error("Missing script payload")
+        return False
+    script_bytes = script_text.encode("utf-8")
+    if len(script_bytes) < 1024 or len(script_bytes) > MAX_INCOMING_FRAME_BYTES:
+        send_error(f"Invalid script size ({len(script_bytes)} bytes)")
+        return False
+    if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha):
+        send_error("Invalid SHA-256 digest format")
+        return False
+    actual_sha = hashlib.sha256(script_bytes).hexdigest()
+    if actual_sha != expected_sha:
+        send_error("SHA-256 checksum mismatch")
+        return False
+    try:
+        compile(script_text, "<orbi_probe_update>", "exec")
+    except SyntaxError as exc:
+        send_error(f"Syntax validation failed: {exc}")
+        return False
+
+    target_path = os.path.realpath(__file__)
+    if not os.path.isfile(target_path):
+        send_error("Running script path is not a regular file")
+        return False
+
+    tmp_path = f"{target_path}.update.{os.getpid()}.tmp"
+    try:
+        with open(tmp_path, "wb") as f:
+            f.write(script_bytes)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        try:
+            os.chmod(tmp_path, 0o755)
+        except OSError:
+            pass
+        os.replace(tmp_path, target_path)
+    except Exception as exc:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        send_error(f"Failed writing update to disk: {exc}")
+        return False
+
+    logger.info(f"Applied router script update v{target_version or '?'} ({target_hash[:8]}); restarting in-place")
+    try:
+        ws.send_json({
+            "type": "probe:update-ack",
+            "probeId": cfg["probe_id"],
+            "status": "restarting",
+            "version": target_version,
+            "hash": target_hash,
+        })
+    except Exception:
+        pass
+    ws.close()
+    if isinstance(lock_fd, int) and lock_fd >= 0:
+        try:
+            os.close(lock_fd)
+        except OSError:
+            pass
+
+    reexec_args = [a for a in sys.argv[1:] if a not in ("-d", "--daemonize")]
+    if (
+        cfg.get("daemonize")
+        and not cfg.get("log_file")
+        and "--log-level" not in reexec_args
+        and "-q" not in reexec_args
+        and "--quiet" not in reexec_args
+    ):
+        reexec_args.append("--quiet")
+
+    try:
+        os.execv(sys.executable, [sys.executable, target_path] + reexec_args)
+    except Exception as exc:
+        logger.error(f"Failed to re-exec updated probe: {exc}")
+        return False
+    return True
 
 
 def main():
@@ -2417,7 +2929,9 @@ def main():
 
                 if last_ports_refresh == 0.0 or mono_now - last_ports_refresh >= cfg["ports_interval"]:
                     wan_details_local = read_wan_details(cfg["iface"], ip_bin, ifconfig_bin, nvram_bin, ping_bin)
-                    satellite_info_local = read_satelliteinfo_wifi(satinfo_bin)
+                    satellite_info_local = read_satelliteinfo_wifi(
+                        satinfo_bin, wifi_ifaces, wifi_tool, wifi_meta
+                    )
                     router_subnets_local = read_router_subnets(cfg["iface"], ip_bin)
                     ports_local, cpu_ports, wan_switch_ports, sw_lan_ports = read_router_ports(
                         cfg["iface"], swconfig_bin
@@ -2496,8 +3010,15 @@ def main():
                         "type": "probe:hello",
                         "probeId": cfg["probe_id"],
                         "iface": cfg["iface"],
+                        "scriptVersion": PROBE_VERSION,
+                        "scriptHash": PROBE_HASH,
+                        "selfUpdateSupported": True,
+                        "scriptPath": os.path.realpath(__file__),
+                        "wsUrl": cfg["ws_url"],
+                        "intervalSec": cfg["interval"],
+                        "dhcpLeasesPath": cfg["dhcp_leases"],
                     })
-                    logger.info(f"Connected to {cfg['ws_url']}")
+                    logger.info(f"Connected to {cfg['ws_url']} (v{PROBE_VERSION})")
                     next_tick_at = time.monotonic()
 
                 mono_now = time.monotonic()
@@ -2557,13 +3078,20 @@ def main():
                 ws.send_json({"type": "probe:snapshot", "data": data})
                 logger.debug(f"Sent snapshot: flows={len(conntrack_lines)}/{kernel_ct_count}")
 
-                # Fixed-rate monotonic schedule keeps tick cadence rock-steady at cfg['interval']s
+                # Fixed-rate monotonic schedule keeps tick cadence rock-steady while listening for server commands
                 next_tick_at += cfg["interval"]
                 now_mono = time.monotonic()
                 if next_tick_at < now_mono:
                     next_tick_at = now_mono + cfg["interval"]
                 sleep_for = max(0.25, next_tick_at - now_mono)
-                time.sleep(sleep_for)
+                wait_until = time.monotonic() + sleep_for
+                while running:
+                    remaining = wait_until - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    for incoming_msg in ws.poll_messages(timeout=min(0.5, remaining)):
+                        if incoming_msg.get("type") == "probe:update":
+                            apply_self_update(incoming_msg, cfg, logger, ws, lock_fd)
             except Exception as exc:
                 logger.error(f"Reconnecting after error: {exc}")
                 ws.close()
@@ -2588,6 +3116,31 @@ def main():
 if __name__ == "__main__":
     main()
 `;
+}
+
+const CANONICAL_PROBE_CFG: ProbeConfigOptions = {
+  wsUrl: 'ws://__CANONICAL_HOST__/ws/ingest',
+  httpUrl: 'http://__CANONICAL_HOST__/api/ingest',
+  token: '__CANONICAL_TOKEN__',
+  iface: '__CANONICAL_IFACE__',
+  intervalSec: 3,
+  probeId: '__CANONICAL_PROBE_ID__',
+  dhcpLeasesPath: '__CANONICAL_DHCP__',
+};
+
+export const PROBE_SCRIPT_HASH: string = sha256Hex(
+  buildPythonProbeTemplate(CANONICAL_PROBE_CFG, '__PROBE_HASH_PLACEHOLDER__')
+).slice(0, 16);
+
+export function getCanonicalProbeScriptInfo(): CanonicalProbeScriptInfo {
+  return {
+    version: PROBE_SCRIPT_VERSION,
+    hash: PROBE_SCRIPT_HASH,
+  };
+}
+
+export function generatePythonProbe(cfg: ProbeConfigOptions): string {
+  return buildPythonProbeTemplate(cfg, PROBE_SCRIPT_HASH);
 }
 
 export function generateBusyBoxAshProbe(cfg: ProbeConfigOptions): string {

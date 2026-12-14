@@ -418,6 +418,8 @@ export interface NotificationConfig {
   };
 }
 
+export type ProbeUpdateState = 'idle' | 'updating' | 'updated' | 'error';
+
 export interface ProbeStatus {
   connected: boolean;
   mode: 'live' | 'simulator' | 'disconnected';
@@ -434,6 +436,16 @@ export interface ProbeStatus {
   lastHeartbeat: number;
   simulatorEnabled: boolean;
   simulatorAvailable: boolean;
+  scriptVersion?: string;
+  scriptHash?: string;
+  latestScriptVersion?: string;
+  latestScriptHash?: string;
+  updateAvailable?: boolean;
+  selfUpdateSupported?: boolean;
+  updateState?: ProbeUpdateState;
+  updateMessage?: string;
+  lastUpdateAt?: number;
+  scriptPath?: string;
 }
 
 export interface ConnectionsTablePrefs {
@@ -526,6 +538,7 @@ export interface SpeedTestResult {
 
 export interface ServerConfig {
   probeToken: string;
+  probeAutoUpdate?: boolean;
   persistenceMode: PersistenceMode;
   cacheDir: string;
   rdnsEnabled: boolean;

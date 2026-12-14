@@ -33,7 +33,9 @@ import type {
 import type { ThemePalette } from '../lib/themes';
 import {
   formatLinkSpeed,
+  formatWanPing,
   formatWifiRatesLabel,
+  getWanPingToneClass,
   inferTopologyDeviceIcon,
   type TopologyDeviceIcon,
 } from '../lib/topology';
@@ -221,7 +223,7 @@ function PortNegotiationTable({
           <tr>
             <th className="text-left font-medium px-2.5 py-2">Port</th>
             <th className="text-left font-medium px-2 py-2 whitespace-nowrap">Link Rate</th>
-            <th className="text-right font-medium px-2.5 py-2 whitespace-nowrap">Rx / Tx</th>
+            <th className="text-right font-medium px-2.5 py-2 whitespace-nowrap">Tx / Rx</th>
           </tr>
         </thead>
         <tbody className="divide-y app-border font-mono tabular-nums">
@@ -262,8 +264,8 @@ function PortNegotiationTable({
                   )}
                 </td>
                 <td className="px-2.5 py-1.5 align-middle text-right whitespace-nowrap leading-4">
-                  <div style={{ color: theme.rxColor }}>↓ {formatBandwidth(p.rxBps, unit)}</div>
                   <div style={{ color: theme.txColor }}>↑ {formatBandwidth(p.txBps, unit)}</div>
+                  <div style={{ color: theme.rxColor }}>↓ {formatBandwidth(p.rxBps, unit)}</div>
                 </td>
               </tr>
             );
@@ -590,15 +592,8 @@ export function TrafficMapView({
     typeof wanDetails?.pingMs === 'number' && Number.isFinite(wanDetails.pingMs) && wanDetails.pingMs >= 0
       ? wanDetails.pingMs
       : undefined;
-  const formattedWanPing = wanPingMs !== undefined ? `${Math.round(wanPingMs)} ms` : '— ms';
-  const wanPingToneClass =
-    wanPingMs === undefined
-      ? 'app-text-muted'
-      : wanPingMs < 40
-        ? 'text-emerald-500'
-        : wanPingMs < 100
-          ? 'text-amber-500'
-          : 'text-rose-500';
+  const formattedWanPing = formatWanPing(wanPingMs);
+  const wanPingToneClass = getWanPingToneClass(wanPingMs);
   const ispLabel = snapshot.serverConfig.ispName?.trim() || 'Internet';
   const routerLabel = snapshot.probe.hostname || 'Orbi Router';
 
@@ -968,11 +963,11 @@ export function TrafficMapView({
               </div>
 
               <div className="text-right font-mono text-xs tabular-nums shrink-0">
-                <div style={{ color: theme.rxColor }} className="font-semibold">
-                  ↓ {formatBandwidth(snapshot.kpis.rxBps, unit)}
-                </div>
                 <div style={{ color: theme.txColor }} className="font-semibold">
                   ↑ {formatBandwidth(snapshot.kpis.txBps, unit)}
+                </div>
+                <div style={{ color: theme.rxColor }} className="font-semibold">
+                  ↓ {formatBandwidth(snapshot.kpis.rxBps, unit)}
                 </div>
               </div>
             </div>
@@ -1090,11 +1085,11 @@ export function TrafficMapView({
 
                     <div className="flex items-center gap-2 shrink-0">
                       <div className="text-right font-mono text-[11px] tabular-nums">
-                        <div style={{ color: theme.rxColor }}>
-                          ↓ {formatBandwidth(col.rxBps, unit)}
-                        </div>
                         <div style={{ color: theme.txColor }}>
                           ↑ {formatBandwidth(col.txBps, unit)}
+                        </div>
+                        <div style={{ color: theme.rxColor }}>
+                          ↓ {formatBandwidth(col.rxBps, unit)}
                         </div>
                       </div>
                       <button
@@ -1228,19 +1223,19 @@ export function TrafficMapView({
                                 </div>
                               </div>
 
-                              {/* Right: Live Rx / Tx */}
+                              {/* Right: Live Tx / Rx */}
                               <div className="text-right font-mono text-[11px] leading-4 tabular-nums shrink-0">
-                                <div
-                                  style={entry.active ? { color: theme.rxColor } : undefined}
-                                  className={entry.active ? 'font-medium' : 'app-text-muted'}
-                                >
-                                  ↓ {formatBandwidth(host.rxBps, unit)}
-                                </div>
                                 <div
                                   style={entry.active ? { color: theme.txColor } : undefined}
                                   className={entry.active ? 'font-medium' : 'app-text-muted'}
                                 >
                                   ↑ {formatBandwidth(host.txBps, unit)}
+                                </div>
+                                <div
+                                  style={entry.active ? { color: theme.rxColor } : undefined}
+                                  className={entry.active ? 'font-medium' : 'app-text-muted'}
+                                >
+                                  ↓ {formatBandwidth(host.rxBps, unit)}
                                 </div>
                               </div>
                             </div>
@@ -1307,17 +1302,8 @@ export function TrafficMapView({
           </div>
 
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {/* Live Rx / Tx Summary */}
+            {/* Live Tx / Rx Summary */}
             <div className="grid grid-cols-2 gap-2.5">
-              <div className="p-3 rounded-xl border app-border app-input">
-                <div className="text-[11px] app-text-muted">Download (Rx)</div>
-                <div
-                  className="mt-1 font-mono text-sm font-semibold tabular-nums"
-                  style={{ color: theme.rxColor }}
-                >
-                  ↓ {formatBandwidth(inspectorData.rxBps, unit)}
-                </div>
-              </div>
               <div className="p-3 rounded-xl border app-border app-input">
                 <div className="text-[11px] app-text-muted">Upload (Tx)</div>
                 <div
@@ -1325,6 +1311,15 @@ export function TrafficMapView({
                   style={{ color: theme.txColor }}
                 >
                   ↑ {formatBandwidth(inspectorData.txBps, unit)}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl border app-border app-input">
+                <div className="text-[11px] app-text-muted">Download (Rx)</div>
+                <div
+                  className="mt-1 font-mono text-sm font-semibold tabular-nums"
+                  style={{ color: theme.rxColor }}
+                >
+                  ↓ {formatBandwidth(inspectorData.rxBps, unit)}
                 </div>
               </div>
             </div>
@@ -1478,6 +1473,16 @@ export function TrafficMapView({
                       {inspectorData.sat.backhaulIface
                         ? ` (${inspectorData.sat.backhaulIface})`
                         : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Backhaul Link Rate</span>
+                    <span className="font-mono app-text-secondary tabular-nums">
+                      {formatLinkSpeed(
+                        inspectorData.sat.backhaulSpeedMbps,
+                        inspectorData.sat.backhaulType,
+                        inspectorData.sat.connected
+                      )}
                     </span>
                   </div>
                   {inspectorData.sat.backhaulStatus && (

@@ -106,6 +106,27 @@ export function formatWifiRatesLabel(
   return 'Wi-Fi';
 }
 
+export function formatWanPing(pingMs?: number): string {
+  if (typeof pingMs !== 'number' || !Number.isFinite(pingMs) || pingMs < 0) {
+    return '— ms';
+  }
+  if (pingMs < 1) {
+    return '<1ms';
+  }
+  return `${Math.round(pingMs)} ms`;
+}
+
+export function getWanPingToneClass(pingMs?: number): string {
+  if (typeof pingMs !== 'number' || !Number.isFinite(pingMs) || pingMs < 0) {
+    return 'app-text-muted';
+  }
+  if (pingMs < 20) return 'text-emerald-500';
+  if (pingMs < 50) return 'text-sky-500';
+  if (pingMs < 100) return 'text-amber-500';
+  if (pingMs < 150) return 'text-orange-500';
+  return 'text-rose-500';
+}
+
 export function toPublicSatelliteConfig(cfg: SatelliteConfig): PublicSatelliteConfig {
   return {
     id: cfg.id,
@@ -208,33 +229,109 @@ function parseSatelliteInfoNumeric(raw: unknown): number | undefined {
   return undefined;
 }
 
+function parseSatelliteInfoSpeedMbps(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw <= 0) return undefined;
+    const scaled = raw >= 100_000 ? raw / 1000 : raw;
+    return scaled > 0 && scaled <= 20_000 ? Math.round(scaled) : undefined;
+  }
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim();
+  if (!s) return undefined;
+
+  // 1. Prefer explicit bitrate units first so band labels like "5G 866Mbps" never match "5G" as 5 Gbps
+  const fullUnitMatch = s.match(
+    /(\d+(?:\.\d+)?)\s*(gbps|gb\/s|gbit\/s|mbps|mb\/s|mbit\/s|kbps|kb\/s|kbit\/s)\b/i
+  );
+  // 2. Otherwise accept wlanconfig-style short suffixes ("866M", "1733.3M", "866000K", or standalone "1.73G")
+  const shortUnitMatch = !fullUnitMatch
+    ? s.match(/(\d+(?:\.\d+)?)\s*([mk])\b/i) || s.match(/^(\d+(?:\.\d+)?)\s*(g)$/i)
+    : null;
+  const unitMatch = fullUnitMatch || shortUnitMatch;
+  let val: number | undefined;
+  if (unitMatch) {
+    const num = parseFloat(unitMatch[1]);
+    const unit = unitMatch[2].toLowerCase();
+    if (Number.isFinite(num) && num > 0) {
+      if (unit.startsWith('g')) {
+        val = num * 1000;
+      } else if (unit.startsWith('k')) {
+        val = num / 1000;
+      } else {
+        val = num;
+      }
+    }
+  } else {
+    const plain = s.match(/(\d+(?:\.\d+)?)/);
+    if (plain) {
+      const num = parseFloat(plain[1]);
+      if (Number.isFinite(num) && num > 0) {
+        val = num >= 100_000 ? num / 1000 : num;
+      }
+    }
+  }
+
+  if (val === undefined || !Number.isFinite(val) || val <= 0 || val > 20_000) {
+    return undefined;
+  }
+  return Math.round(val);
+}
+
 function normalizeSatelliteInfoRecord(rec: Record<string, unknown>): SatelliteInfoEntry | null {
+  // Normalize JSON keys (Orbi firmware often emits keys with spaces/hyphens like "backhaul conntype", "mac address", "link rate")
+  const normRec: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    normRec[k] = v;
+    const normKey = k.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (!(normKey in normRec)) {
+      normRec[normKey] = v;
+    }
+  }
+
   const rawMac =
-    rec.mac ?? rec.MAC ?? rec.mac_addr ?? rec.macAddress ?? rec.al_mac ?? rec.bssid;
+    normRec.mac ??
+    normRec.mac_address ??
+    normRec.mac_addr ??
+    normRec.macaddress ??
+    normRec.al_mac ??
+    normRec.bridge_mac ??
+    normRec.backhaul_mac ??
+    normRec.bssid;
   const rawIp =
-    rec.ip ?? rec.IP ?? rec.ip_addr ?? rec.ipAddress ?? rec.host;
+    normRec.ip ?? normRec.ip_address ?? normRec.ip_addr ?? normRec.ipaddress ?? normRec.host;
   const rawName =
-    rec.name ?? rec.device_name ?? rec.deviceName ?? rec.hostname ?? rec.satellite_name;
+    normRec.name ??
+    normRec.device_name ??
+    normRec.devicename ??
+    normRec.hostname ??
+    normRec.satellite_name;
   const rawModel =
-    rec.model ?? rec.model_name ?? rec.modelName ?? rec.product;
+    normRec.model ?? normRec.model_name ?? normRec.modelname ?? normRec.product;
 
   const backhaulField =
-    rec.backhaul_type ??
-    rec.backhaulType ??
-    rec.conn_type ??
-    rec.connection_type ??
-    rec.connectionType ??
-    rec.link_type ??
-    rec.type ??
-    rec.backhaul ??
-    rec.interface;
+    normRec.backhaul_type ??
+    normRec.backhaul_conntype ??
+    normRec.backhaul_conn_type ??
+    normRec.backhaultype ??
+    normRec.conn_type ??
+    normRec.connection_type ??
+    normRec.connectiontype ??
+    normRec.link_type ??
+    normRec.type ??
+    normRec.backhaul ??
+    normRec.interface;
 
   let backhaulType = parseSatelliteInfoBackhaulType(backhaulField);
   if (!backhaulType) {
     // Check band/radio hints or status fields if type wasn't explicitly wired/wifi
-    if (rec.backhaul_5g || rec.backhaul_2g || rec.rssi !== undefined || rec.signal !== undefined) {
+    if (
+      normRec.backhaul_5g ||
+      normRec.backhaul_2g ||
+      normRec.rssi !== undefined ||
+      normRec.signal !== undefined
+    ) {
       backhaulType = 'wifi';
-    } else if (typeof rec.status === 'string' && /wired|eth/i.test(rec.status)) {
+    } else if (typeof normRec.status === 'string' && /wired|eth/i.test(normRec.status)) {
       backhaulType = 'ethernet';
     } else {
       return null;
@@ -252,19 +349,25 @@ function normalizeSatelliteInfoRecord(rec: Record<string, unknown>): SatelliteIn
 
   if (!macStr && !ipStr && !rawName) return null;
 
-  const rawSpeed = parseSatelliteInfoNumeric(
-    rec.link_rate ??
-      rec.linkRate ??
-      rec.phyrate ??
-      rec.phy_rate ??
-      rec.backhaul_speed ??
-      rec.backhaulSpeedMbps ??
-      rec.speed ??
-      rec.tx_rate ??
-      rec.rx_rate
-  );
+  const speedCandidates = [
+    normRec.link_rate,
+    normRec.linkrate,
+    normRec.phyrate,
+    normRec.phy_rate,
+    normRec.backhaul_link_rate,
+    normRec.backhaul_speed,
+    normRec.backhaulspeedmbps,
+    normRec.speed,
+    normRec.tx_rate,
+    normRec.rx_rate,
+    normRec.rate,
+  ]
+    .map((v) => parseSatelliteInfoSpeedMbps(v))
+    .filter((v): v is number => v !== undefined && v > 0);
+  const bestSpeed = speedCandidates.length > 0 ? Math.max(...speedCandidates) : undefined;
+
   const rawSignal = parseSatelliteInfoNumeric(
-    rec.rssi ?? rec.signal ?? rec.signal_dbm ?? rec.signalDbm ?? rec.backhaul_rssi
+    normRec.rssi ?? normRec.signal ?? normRec.signal_dbm ?? normRec.signaldbm ?? normRec.backhaul_rssi
   );
   // Orbi sometimes reports positive RSSI (SNR-like) or negative dBm
   const signalDbm =
@@ -275,15 +378,15 @@ function normalizeSatelliteInfoRecord(rec: Record<string, unknown>): SatelliteIn
       : undefined;
 
   const rawStatus =
-    rec.backhaul_status ?? rec.backhaulStatus ?? rec.link_status ?? rec.status;
+    normRec.backhaul_status ?? normRec.backhaulstatus ?? normRec.link_status ?? normRec.status;
   const statusStr =
     typeof rawStatus === 'string' && rawStatus.trim() ? rawStatus.trim() : undefined;
 
   const bandField =
     typeof backhaulField === 'string' && /(2\.4|5g|6g)/i.test(backhaulField)
       ? backhaulField.trim()
-      : typeof rec.band === 'string' && rec.band.trim()
-        ? rec.band.trim()
+      : typeof normRec.band === 'string' && normRec.band.trim()
+        ? normRec.band.trim()
         : undefined;
 
   return {
@@ -293,7 +396,7 @@ function normalizeSatelliteInfoRecord(rec: Record<string, unknown>): SatelliteIn
     model: typeof rawModel === 'string' && rawModel.trim() ? rawModel.trim() : undefined,
     backhaulType,
     backhaulStatus: statusStr,
-    backhaulSpeedMbps: rawSpeed !== undefined && rawSpeed > 0 ? Math.round(rawSpeed) : undefined,
+    backhaulSpeedMbps: bestSpeed,
     signalDbm,
     band: bandField,
   };
@@ -431,6 +534,7 @@ export function parseSatelliteSshOutput(rawOutput: string): ParsedSatelliteProbe
     freqGhz?: number;
   } | null = null;
   let currentWifiIface = 'ath0';
+  let qcaColIdx = { chan: 2, tx: 3, rx: 4, rssi: 5 };
   let currentIwStation: {
     iface: string;
     mac: string;
@@ -604,9 +708,7 @@ export function parseSatelliteSshOutput(rawOutput: string): ParsedSatelliteProbe
         continue;
       }
 
-      const inlineLink = line.match(
-        /link:\s*port:(\d+)\s+link:(up|down)(?:\s+speed:(\d+)base\w*)?(?:\s+(full|half)-duplex)?/i
-      );
+      const inlineLink = line.match(/link:\s*port:(\d+)\s+link:(up|down)\b/i);
       if (inlineLink) {
         const pNum = parseInt(inlineLink[1], 10);
         if (!currentSwitchPort || currentSwitchPort.portNum !== pNum) {
@@ -621,8 +723,17 @@ export function parseSatelliteSshOutput(rawOutput: string): ParsedSatelliteProbe
           };
         }
         currentSwitchPort.linkUp = inlineLink[2].toLowerCase() === 'up';
-        currentSwitchPort.speedMbps = inlineLink[3] ? parseInt(inlineLink[3], 10) : 0;
-        const dup = inlineLink[4]?.toLowerCase();
+        const speedMatch = line.match(/\bspeed:(\d+(?:\.\d+)?)(g|base\w*|m|mbps)?\b/i);
+        if (speedMatch) {
+          const num = parseFloat(speedMatch[1]) || 0;
+          const unit = (speedMatch[2] || '').toLowerCase();
+          currentSwitchPort.speedMbps =
+            unit === 'g' ? Math.round(num * 1000) : Math.round(num);
+        } else {
+          currentSwitchPort.speedMbps = 0;
+        }
+        const dupMatch = line.match(/\b(full|half)-duplex\b/i);
+        const dup = dupMatch?.[1]?.toLowerCase();
         currentSwitchPort.duplex = dup === 'full' ? 'full' : dup === 'half' ? 'half' : 'unknown';
         continue;
       }
@@ -742,11 +853,16 @@ export function parseSatelliteSshOutput(rawOutput: string): ParsedSatelliteProbe
         } else if (/Access Point:\s*Not-Associated/i.test(line)) {
           currentWifiInfo.associated = false;
         }
-        const rateMatch = line.match(/Bit Rate[:=]\s*([\d.]+)\s*(Gb|Mb)\/s/i);
+        const rateMatch = line.match(/Bit Rate[:=]\s*([\d.]+)\s*(Gb|Mb|kb)\/s/i);
         if (rateMatch) {
           const num = parseFloat(rateMatch[1]) || 0;
+          const unit = rateMatch[2].toLowerCase();
           currentWifiInfo.bitRateMbps =
-            rateMatch[2].toLowerCase() === 'gb' ? Math.round(num * 1000) : Math.round(num);
+            unit === 'gb'
+              ? Math.round(num * 1000)
+              : unit === 'kb'
+                ? Math.round(num / 1000)
+                : Math.round(num);
         }
         const freqMatch = line.match(/Frequency[:=]\s*([\d.]+)\s*GHz/i);
         if (freqMatch) {
@@ -760,6 +876,7 @@ export function parseSatelliteSshOutput(rawOutput: string): ParsedSatelliteProbe
       if (line.startsWith('WIFI_IF=')) {
         flushIwStation();
         currentWifiIface = line.slice(8).trim() || 'ath0';
+        qcaColIdx = { chan: 2, tx: 3, rx: 4, rssi: 5 };
         continue;
       }
 
@@ -793,32 +910,73 @@ export function parseSatelliteSshOutput(rawOutput: string): ParsedSatelliteProbe
           currentIwStation.signalDbm = parseInt(sig[1], 10);
           continue;
         }
-        const txRate = line.match(/^tx bitrate:\s*([\d.]+)\s*MBit/i);
+        const txRate = line.match(/^tx bitrate:\s*([\d.]+)\s*(GBit|MBit|kBit)/i);
         if (txRate) {
-          currentIwStation.txRateMbps = Math.round(parseFloat(txRate[1]) || 0);
+          const num = parseFloat(txRate[1]) || 0;
+          const unit = txRate[2].toLowerCase();
+          currentIwStation.txRateMbps =
+            unit.startsWith('g')
+              ? Math.round(num * 1000)
+              : unit.startsWith('k')
+                ? Math.round(num / 1000)
+                : Math.round(num);
           continue;
         }
-        const rxRate = line.match(/^rx bitrate:\s*([\d.]+)\s*MBit/i);
+        const rxRate = line.match(/^rx bitrate:\s*([\d.]+)\s*(GBit|MBit|kBit)/i);
         if (rxRate) {
-          currentIwStation.rxRateMbps = Math.round(parseFloat(rxRate[1]) || 0);
+          const num = parseFloat(rxRate[1]) || 0;
+          const unit = rxRate[2].toLowerCase();
+          currentIwStation.rxRateMbps =
+            unit.startsWith('g')
+              ? Math.round(num * 1000)
+              : unit.startsWith('k')
+                ? Math.round(num / 1000)
+                : Math.round(num);
           continue;
         }
         continue;
       }
 
       // Orbi QCA wlanconfig athX list sta format:
-      // ADDR AID CHAN TXRATE RXRATE RSSI ...
-      const qca = line.match(
-        /^([0-9a-f]{2}(?::[0-9a-f]{2}){5})\s+\d+\s+(\d+)\s+(\d+)M\s+(\d+)M\s+(-?\d+)/i
-      );
-      if (qca) {
-        const chan = parseInt(qca[2], 10) || undefined;
-        const txRate = parseInt(qca[3], 10) || 0;
-        const rxRate = parseInt(qca[4], 10) || 0;
-        const rssi = parseInt(qca[5], 10) || 0;
+      // Track column positions from header ("ADDR AID CHAN TXRATE RXRATE RSSI ...")
+      const parts = line.split(/\s+/);
+      if (parts[0]?.toUpperCase() === 'ADDR') {
+        const upper = parts.map((c) => c.toUpperCase());
+        const cIdx = upper.indexOf('CHAN');
+        const tIdx = upper.indexOf('TXRATE');
+        const rIdx = upper.indexOf('RXRATE');
+        const sIdx = upper.indexOf('RSSI');
+        qcaColIdx = {
+          chan: cIdx >= 0 ? cIdx : 2,
+          tx: tIdx >= 0 ? tIdx : 3,
+          rx: rIdx >= 0 ? rIdx : 4,
+          rssi: sIdx >= 0 ? sIdx : 5,
+        };
+        continue;
+      }
+
+      if (parts.length >= 6 && /^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i.test(parts[0])) {
+        const parseWlanRate = (tok?: string): number => {
+          if (!tok) return 0;
+          const m = tok.match(/^([\d.]+)([GMK])?(?:bps)?$/i);
+          if (!m) return 0;
+          const n = parseFloat(m[1]);
+          if (!Number.isFinite(n) || n <= 0) return 0;
+          const u = (m[2] || '').toUpperCase();
+          if (u === 'G') return Math.round(n * 1000);
+          if (u === 'K') return Math.round(n / 1000);
+          if (!u && n >= 100_000) return Math.round(n / 1000);
+          return Math.round(n);
+        };
+        const chanVal = parseInt(parts[qcaColIdx.chan] || '', 10);
+        const chan = Number.isFinite(chanVal) && chanVal > 0 ? chanVal : undefined;
+        const txRate = parseWlanRate(parts[qcaColIdx.tx]);
+        const rxRate = parseWlanRate(parts[qcaColIdx.rx]);
+        const rssiVal = parseInt(parts[qcaColIdx.rssi] || '', 10);
+        const rssi = Number.isFinite(rssiVal) ? rssiVal : 0;
         result.wifiStations.push({
           iface: currentWifiIface,
-          mac: normalizeMac(qca[1]),
+          mac: normalizeMac(parts[0]),
           channel: chan,
           txRateMbps: txRate,
           rxRateMbps: rxRate,

@@ -1,5 +1,6 @@
 import express from 'express';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'http';
 import net from 'node:net';
@@ -9,6 +10,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { TrafficMonitorEngine, exportFlowsToCsv } from './src/lib/telemetryEngine';
+import { generatePythonProbe, getCanonicalProbeScriptInfo } from './src/lib/probeTemplates';
 import { OrbiProbeSimulator } from './server/simulator';
 import { RdnsCache } from './server/rdnsCache';
 import { LanResolver } from './server/lanResolver';
@@ -153,6 +155,7 @@ async function startServer() {
 
   let activeProbeToken = '';
   let needsInitialConfigWrite = false;
+  let initialProbeAutoUpdate = true;
   let initialSimulatorEnabled = IS_DEV;
   let initialInferDeviceNames = DEFAULT_INFER_DEVICE_NAMES;
   let initialDhcpLeasesPath = '';
@@ -178,6 +181,9 @@ async function startServer() {
       needsInitialConfigWrite = true;
     }
 
+    if (typeof savedUserConfig.probeAutoUpdate === 'boolean') {
+      initialProbeAutoUpdate = savedUserConfig.probeAutoUpdate;
+    }
     if (IS_DEV && typeof savedUserConfig.simulatorEnabled === 'boolean') {
       initialSimulatorEnabled = savedUserConfig.simulatorEnabled;
     }
@@ -305,6 +311,7 @@ async function startServer() {
 
   engine.updateServerConfig({
     probeToken: activeProbeToken,
+    probeAutoUpdate: initialProbeAutoUpdate,
     persistenceMode: storage.getMode(),
     cacheDir: storage.getConfiguredCacheDir(),
     rdnsEnabled: rdnsCache.getConfig().enabled,
@@ -442,13 +449,22 @@ async function startServer() {
             resolve(null);
             return;
           }
-          const match = stdout.match(/time[=<]\s*([\d.]+)\s*ms/i);
+          const match = stdout.match(/time\s*([=<])\s*([\d.]+)\s*ms/i);
           if (!match) {
             resolve(null);
             return;
           }
-          const val = parseFloat(match[1]);
-          resolve(Number.isFinite(val) && val >= 0 ? Math.round(val) : null);
+          const op = match[1];
+          const val = parseFloat(match[2]);
+          if (!Number.isFinite(val) || val < 0) {
+            resolve(null);
+            return;
+          }
+          if (op === '<' && val <= 1) {
+            resolve(0.5);
+            return;
+          }
+          resolve(val < 1 ? Math.min(0.99, Number(val.toFixed(2))) : Math.round(val));
         }
       );
     });
@@ -484,6 +500,7 @@ async function startServer() {
     const snap = engine.getSnapshot();
     storage.saveUserConfig({
       probeToken: snap.serverConfig.probeToken,
+      probeAutoUpdate: snap.serverConfig.probeAutoUpdate !== false,
       simulatorEnabled: IS_DEV ? engine.isSimulatorEnabled() : false,
       persistenceMode: snap.serverConfig.persistenceMode,
       cacheDir: snap.serverConfig.cacheDir,
@@ -867,7 +884,214 @@ async function startServer() {
     return Math.round(rawTs);
   };
 
+  interface ConnectedProbeMeta {
+    probeId: string;
+    wsUrl: string;
+    iface: string;
+    intervalSec: number;
+    dhcpLeasesPath: string;
+    scriptVersion?: string;
+    scriptHash?: string;
+    selfUpdateSupported: boolean;
+    scriptPath?: string;
+    connectedAt: number;
+  }
+
+  interface AutoUpdateAttemptState {
+    targetHash: string;
+    attempts: number;
+    lastAttemptAt: number;
+    failed: boolean;
+  }
+
+  const canonicalProbeInfo = getCanonicalProbeScriptInfo();
+  const AUTO_UPDATE_COOLDOWN_MS = 5 * 60_000;
+  const AUTO_UPDATE_MAX_ATTEMPTS = 2;
+  const UPDATE_CONFIRM_TIMEOUT_MS = 25_000;
+
   const activeProbeSocketsById = new Map<string, WebSocket>();
+  const activeProbeMetaById = new Map<string, ConnectedProbeMeta>();
+  const autoUpdateAttemptsByProbe = new Map<string, AutoUpdateAttemptState>();
+  const probeUpdateTimersById = new Map<string, ReturnType<typeof setTimeout>>();
+  const probeAutoScheduleTimersById = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const sanitizeProbeWsUrl = (rawUrl: unknown, requestHost?: string, forwardedProto?: string): string => {
+    if (typeof rawUrl === 'string' && rawUrl.trim() && rawUrl.trim().length <= 512) {
+      try {
+        const parsed = new URL(rawUrl.trim());
+        if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
+          return parsed.toString();
+        }
+      } catch {
+        // Fall through to derived host URL
+      }
+    }
+    const cleanHost = (requestHost || `127.0.0.1:${SERVER_PORT}`).replace(/[^\w.:[\]-]/g, '');
+    const proto = forwardedProto && forwardedProto.toLowerCase().includes('https') ? 'wss' : 'ws';
+    return `${proto}://${cleanHost}/ws/ingest`;
+  };
+
+  const deriveHttpIngestUrl = (wsUrl: string): string => {
+    try {
+      const parsed = new URL(wsUrl);
+      const httpProto = parsed.protocol === 'wss:' ? 'https:' : 'http:';
+      return `${httpProto}//${parsed.host}/api/ingest`;
+    } catch {
+      return `http://127.0.0.1:${SERVER_PORT}/api/ingest`;
+    }
+  };
+
+  const clearProbeUpdateTimers = (probeId: string) => {
+    const watchdog = probeUpdateTimersById.get(probeId);
+    if (watchdog) {
+      clearTimeout(watchdog);
+      probeUpdateTimersById.delete(probeId);
+    }
+    const autoTimer = probeAutoScheduleTimersById.get(probeId);
+    if (autoTimer) {
+      clearTimeout(autoTimer);
+      probeAutoScheduleTimersById.delete(probeId);
+    }
+  };
+
+  const triggerProbeSelfUpdate = (
+    probeId: string,
+    reason: 'auto' | 'manual'
+  ): {
+    ok: boolean;
+    alreadyUpToDate?: boolean;
+    skippedReason?: string;
+    code?: 'disconnected' | 'legacy_probe' | 'already_updating' | 'cooldown';
+    error?: string;
+    targetVersion?: string;
+    targetHash?: string;
+  } => {
+    const ws = activeProbeSocketsById.get(probeId);
+    const meta = activeProbeMetaById.get(probeId);
+    if (!ws || ws.readyState !== WebSocket.OPEN || !meta) {
+      return {
+        ok: false,
+        code: 'disconnected',
+        error: 'No live router agent is currently connected.',
+      };
+    }
+
+    if (meta.scriptHash && meta.scriptHash === canonicalProbeInfo.hash) {
+      return {
+        ok: true,
+        alreadyUpToDate: true,
+        targetVersion: canonicalProbeInfo.version,
+        targetHash: canonicalProbeInfo.hash,
+      };
+    }
+
+    if (!meta.selfUpdateSupported) {
+      return {
+        ok: false,
+        code: 'legacy_probe',
+        error:
+          'Connected router agent predates automatic over-the-air updates. Run a one-time SSH update from the Agent tab to enable automatic updates.',
+      };
+    }
+
+    if (engine.getSnapshot().probe.updateState === 'updating' && probeUpdateTimersById.has(probeId)) {
+      return {
+        ok: false,
+        code: 'already_updating',
+        error: 'Router script update is already in progress.',
+      };
+    }
+
+    const now = Date.now();
+    const prevAttempt = autoUpdateAttemptsByProbe.get(probeId);
+    if (reason === 'auto' && prevAttempt && prevAttempt.targetHash === canonicalProbeInfo.hash) {
+      if (prevAttempt.attempts >= AUTO_UPDATE_MAX_ATTEMPTS && now - prevAttempt.lastAttemptAt < AUTO_UPDATE_COOLDOWN_MS) {
+        return {
+          ok: false,
+          code: 'cooldown',
+          skippedReason: 'Auto-update paused briefly after previous attempt.',
+        };
+      }
+      if (now - prevAttempt.lastAttemptAt < 15_000) {
+        return {
+          ok: false,
+          code: 'cooldown',
+          skippedReason: 'Update attempt already triggered moments ago.',
+        };
+      }
+    }
+
+    const cfg = engine.getSnapshot().serverConfig;
+    const script = generatePythonProbe({
+      wsUrl: meta.wsUrl,
+      httpUrl: deriveHttpIngestUrl(meta.wsUrl),
+      token: cfg.probeToken,
+      iface: meta.iface,
+      intervalSec: meta.intervalSec,
+      probeId: meta.probeId,
+      dhcpLeasesPath: meta.dhcpLeasesPath || cfg.dhcpLeasesPath,
+    });
+    const sha256 = crypto.createHash('sha256').update(script, 'utf8').digest('hex');
+
+    const nextAttempts =
+      prevAttempt && prevAttempt.targetHash === canonicalProbeInfo.hash
+        ? prevAttempt.attempts + 1
+        : 1;
+    autoUpdateAttemptsByProbe.set(probeId, {
+      targetHash: canonicalProbeInfo.hash,
+      attempts: reason === 'manual' ? 1 : nextAttempts,
+      lastAttemptAt: now,
+      failed: false,
+    });
+
+    try {
+      ws.send(
+        JSON.stringify({
+          type: 'probe:update',
+          version: canonicalProbeInfo.version,
+          hash: canonicalProbeInfo.hash,
+          sha256,
+          script,
+        })
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send update over WebSocket';
+      engine.setProbeUpdateState('error', msg);
+      broadcastDashboardDelta(true);
+      return { ok: false, error: msg };
+    }
+
+    clearProbeUpdateTimers(probeId);
+    engine.setProbeUpdateState(
+      'updating',
+      reason === 'auto'
+        ? `Auto-updating router script to v${canonicalProbeInfo.version}...`
+        : `Updating router script to v${canonicalProbeInfo.version}...`
+    );
+    broadcastDashboardDelta(true);
+
+    const watchdog = setTimeout(() => {
+      probeUpdateTimersById.delete(probeId);
+      const curProbe = engine.getSnapshot().probe;
+      if (curProbe.updateState === 'updating' && curProbe.scriptHash !== canonicalProbeInfo.hash) {
+        const curAttempt = autoUpdateAttemptsByProbe.get(probeId);
+        if (curAttempt) curAttempt.failed = true;
+        engine.setProbeUpdateState(
+          'error',
+          'Router agent did not reconnect with the updated script within 25s'
+        );
+        broadcastDashboardDelta(true);
+      }
+    }, UPDATE_CONFIRM_TIMEOUT_MS);
+    watchdog.unref?.();
+    probeUpdateTimersById.set(probeId, watchdog);
+
+    return {
+      ok: true,
+      targetVersion: canonicalProbeInfo.version,
+      targetHash: canonicalProbeInfo.hash,
+    };
+  };
 
   const claimProbeSocket = (probeId: string, ws: WebSocket) => {
     const existing = activeProbeSocketsById.get(probeId);
@@ -881,17 +1105,115 @@ async function startServer() {
     activeProbeSocketsById.set(probeId, ws);
   };
 
-  ingestWss.on('connection', (ws) => {
+  ingestWss.on('connection', (ws, request) => {
     let connectedProbeId = 'router-wan';
+    const requestHost = typeof request.headers.host === 'string' ? request.headers.host : undefined;
+    const forwardedProto = Array.isArray(request.headers['x-forwarded-proto'])
+      ? request.headers['x-forwarded-proto'][0]
+      : request.headers['x-forwarded-proto'];
 
     ws.on('message', (raw) => {
       try {
         const msg = JSON.parse(raw.toString());
         if (msg.type === 'probe:hello') {
-          connectedProbeId = msg.probeId || connectedProbeId;
+          const cleanProbeId =
+            typeof msg.probeId === 'string' && msg.probeId.trim()
+              ? msg.probeId.trim().slice(0, 64)
+              : connectedProbeId;
+          connectedProbeId = cleanProbeId;
           claimProbeSocket(connectedProbeId, ws);
+
+          const rawIface = typeof msg.iface === 'string' ? msg.iface.trim() : '';
+          const cleanIface = /^[a-zA-Z0-9._-]{1,32}$/.test(rawIface) ? rawIface : 'eth0';
+          const rawInterval = Number(msg.intervalSec);
+          const cleanInterval =
+            Number.isFinite(rawInterval) && rawInterval >= 1 && rawInterval <= 60
+              ? Math.round(rawInterval)
+              : 3;
+          const leasesCheck = validateDhcpLeasesPath(msg.dhcpLeasesPath);
+          const cleanDhcpLeases = leasesCheck.ok ? leasesCheck.value : '';
+          const cleanWsUrl = sanitizeProbeWsUrl(msg.wsUrl, requestHost, forwardedProto);
+
+          const probeMeta: ConnectedProbeMeta = {
+            probeId: connectedProbeId,
+            wsUrl: cleanWsUrl,
+            iface: cleanIface,
+            intervalSec: cleanInterval,
+            dhcpLeasesPath: cleanDhcpLeases,
+            scriptVersion:
+              typeof msg.scriptVersion === 'string' && msg.scriptVersion.trim()
+                ? msg.scriptVersion.trim().slice(0, 32)
+                : undefined,
+            scriptHash:
+              typeof msg.scriptHash === 'string' && msg.scriptHash.trim()
+                ? msg.scriptHash.trim().toLowerCase().slice(0, 64)
+                : undefined,
+            selfUpdateSupported: msg.selfUpdateSupported === true,
+            scriptPath:
+              typeof msg.scriptPath === 'string' && msg.scriptPath.trim()
+                ? msg.scriptPath.trim().slice(0, 240)
+                : undefined,
+            connectedAt: Date.now(),
+          };
+          activeProbeMetaById.set(connectedProbeId, probeMeta);
+
+          const status = engine.recordProbeHello({
+            probeId: probeMeta.probeId,
+            iface: probeMeta.iface,
+            scriptVersion: probeMeta.scriptVersion,
+            scriptHash: probeMeta.scriptHash,
+            selfUpdateSupported: probeMeta.selfUpdateSupported,
+            scriptPath: probeMeta.scriptPath,
+          });
+
+          if (!status.updateAvailable) {
+            clearProbeUpdateTimers(connectedProbeId);
+            autoUpdateAttemptsByProbe.delete(connectedProbeId);
+          } else if (
+            probeMeta.selfUpdateSupported &&
+            engine.getSnapshot().serverConfig.probeAutoUpdate !== false
+          ) {
+            const existingTimer = probeAutoScheduleTimersById.get(connectedProbeId);
+            if (existingTimer) clearTimeout(existingTimer);
+            const autoTimer = setTimeout(() => {
+              probeAutoScheduleTimersById.delete(connectedProbeId);
+              if (engine.getSnapshot().serverConfig.probeAutoUpdate === false) return;
+              triggerProbeSelfUpdate(connectedProbeId, 'auto');
+            }, 1500);
+            autoTimer.unref?.();
+            probeAutoScheduleTimersById.set(connectedProbeId, autoTimer);
+          }
+
+          broadcastDashboardDelta(true);
           return;
         }
+
+        if (msg.type === 'probe:update-ack') {
+          const ackProbeId =
+            typeof msg.probeId === 'string' && msg.probeId.trim()
+              ? msg.probeId.trim().slice(0, 64)
+              : connectedProbeId;
+          const statusStr = typeof msg.status === 'string' ? msg.status : '';
+          if (statusStr === 'restarting') {
+            engine.setProbeUpdateState(
+              'updating',
+              `Applying v${canonicalProbeInfo.version} and restarting router agent...`
+            );
+            broadcastDashboardDelta(true);
+          } else if (statusStr === 'error') {
+            clearProbeUpdateTimers(ackProbeId);
+            const attempt = autoUpdateAttemptsByProbe.get(ackProbeId);
+            if (attempt) attempt.failed = true;
+            const errMsg =
+              typeof msg.error === 'string' && msg.error.trim()
+                ? msg.error.trim().slice(0, 240)
+                : 'Router agent rejected update';
+            engine.setProbeUpdateState('error', errMsg);
+            broadcastDashboardDelta(true);
+          }
+          return;
+        }
+
         if (msg.type === 'probe:snapshot' && msg.data) {
           const snap: ProbeSnapshot = {
             ...msg.data,
@@ -900,6 +1222,17 @@ async function startServer() {
           };
           connectedProbeId = snap.probeId || connectedProbeId;
           claimProbeSocket(connectedProbeId, ws);
+          if (!activeProbeMetaById.has(connectedProbeId)) {
+            activeProbeMetaById.set(connectedProbeId, {
+              probeId: connectedProbeId,
+              wsUrl: sanitizeProbeWsUrl(undefined, requestHost, forwardedProto),
+              iface: snap.iface?.iface || 'eth0',
+              intervalSec: 3,
+              dhcpLeasesPath: '',
+              selfUpdateSupported: false,
+              connectedAt: Date.now(),
+            });
+          }
           handleIngestSnapshot(snap);
         }
       } catch {
@@ -910,6 +1243,12 @@ async function startServer() {
     ws.on('close', () => {
       if (activeProbeSocketsById.get(connectedProbeId) === ws) {
         activeProbeSocketsById.delete(connectedProbeId);
+        activeProbeMetaById.delete(connectedProbeId);
+        const autoTimer = probeAutoScheduleTimersById.get(connectedProbeId);
+        if (autoTimer) {
+          clearTimeout(autoTimer);
+          probeAutoScheduleTimersById.delete(connectedProbeId);
+        }
         const offlineAlerts = engine.markProbeDisconnected(connectedProbeId);
         broadcastDashboardDelta(true);
         dispatchAlertsAsync(offlineAlerts);
@@ -1046,6 +1385,10 @@ async function startServer() {
         : engine.getSnapshot().serverConfig.probeToken;
 
     const currentCfg = engine.getSnapshot().serverConfig;
+    const nextProbeAutoUpdate =
+      typeof body.probeAutoUpdate === 'boolean'
+        ? body.probeAutoUpdate
+        : currentCfg.probeAutoUpdate !== false;
     const nextServiceDiscoveryEnabled =
       typeof body.serviceDiscoveryEnabled === 'boolean'
         ? body.serviceDiscoveryEnabled
@@ -1232,6 +1575,7 @@ async function startServer() {
 
     engine.updateServerConfig({
       probeToken: nextProbeToken,
+      probeAutoUpdate: nextProbeAutoUpdate,
       persistenceMode: storage.getMode(),
       cacheDir: storage.getConfiguredCacheDir(),
       rdnsServer: nextRdnsServer,
@@ -1251,6 +1595,12 @@ async function startServer() {
       tablePreferences: nextTablePreferences,
       featureVisibility: nextFeatureVisibility,
     });
+    if (nextProbeAutoUpdate && currentCfg.probeAutoUpdate === false) {
+      const curProbe = engine.getSnapshot().probe;
+      if (curProbe.connected && curProbe.mode === 'live' && curProbe.updateAvailable && curProbe.selfUpdateSupported) {
+        triggerProbeSelfUpdate(curProbe.probeId, 'auto');
+      }
+    }
     if (nextSpeedTestScheduleMin !== currentCfg.speedTestScheduleIntervalMin) {
       configureSpeedTestScheduler();
     }
@@ -1445,6 +1795,30 @@ async function startServer() {
           : currentCfg.dhcpLeasesPath,
     });
     res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/probe/update', (req, res) => {
+    const requestedId =
+      typeof req.body?.probeId === 'string' && req.body.probeId.trim()
+        ? req.body.probeId.trim().slice(0, 64)
+        : '';
+    const liveProbeId =
+      requestedId ||
+      (activeProbeSocketsById.has(engine.getSnapshot().probe.probeId)
+        ? engine.getSnapshot().probe.probeId
+        : Array.from(activeProbeSocketsById.keys())[0] || engine.getSnapshot().probe.probeId);
+
+    const result = triggerProbeSelfUpdate(liveProbeId, 'manual');
+    const snap = engine.getSnapshot();
+    const statusCode = result.ok
+      ? 200
+      : result.code === 'legacy_probe' || result.code === 'already_updating'
+        ? 409
+        : 400;
+    res.status(statusCode).json({
+      ...result,
+      delta: { probe: snap.probe },
+    });
   });
 
   app.post('/api/notifications', (req, res) => {

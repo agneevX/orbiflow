@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -12,12 +12,14 @@ import {
   Terminal,
   Upload,
 } from 'lucide-react';
+import type { ProbeStatus } from '../types/telemetry';
 import {
   generateBusyBoxAshProbe,
   generateCProbeSource,
   generateDockerCompose,
   generateInitScript,
   generatePythonProbe,
+  getCanonicalProbeScriptInfo,
 } from '../lib/probeTemplates';
 import { TechTerm } from './TechTerm';
 
@@ -78,6 +80,10 @@ interface DeployResponse {
 interface SetupViewProps {
   defaultToken?: string;
   defaultDhcpLeasesPath?: string;
+  probe?: ProbeStatus;
+  probeAutoUpdate?: boolean;
+  onToggleAutoUpdate?: (enabled: boolean) => Promise<void>;
+  onTriggerProbeUpdate?: () => Promise<{ ok: boolean; error?: string; code?: string }>;
 }
 
 async function copyTextReliable(text: string): Promise<boolean> {
@@ -125,11 +131,18 @@ async function copyTextReliable(text: string): Promise<boolean> {
 export function SetupView({
   defaultToken = '',
   defaultDhcpLeasesPath = '',
+  probe,
+  probeAutoUpdate = true,
+  onToggleAutoUpdate,
+  onTriggerProbeUpdate,
 }: SetupViewProps) {
   const defaultHost =
     typeof window !== 'undefined' && window.location.hostname !== 'localhost'
       ? window.location.hostname
       : '192.168.1.10';
+
+  const latestScriptInfo = useMemo(() => getCanonicalProbeScriptInfo(), []);
+  const sshSectionRef = useRef<HTMLElement | null>(null);
 
   const [serverHost, setServerHost] = useState(defaultHost);
   const [serverPort, setServerPort] = useState('3000');
@@ -139,6 +152,9 @@ export function SetupView({
   const [dhcpLeasesPath, setDhcpLeasesPath] = useState(defaultDhcpLeasesPath);
   const [activeArtifact, setActiveArtifact] = useState<ArtifactTab>('python');
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [togglingAutoUpdate, setTogglingAutoUpdate] = useState(false);
+  const [triggeringUpdate, setTriggeringUpdate] = useState(false);
+  const [updateFeedback, setUpdateFeedback] = useState<string>('');
 
   // SSH remote update & restart form state (credentials kept in memory only, never saved)
   const [sshHost, setSshHost] = useState('192.168.1.1');
@@ -250,8 +266,157 @@ export function SetupView({
     }
   };
 
+  const handleToggleAutoUpdate = async (next: boolean) => {
+    if (!onToggleAutoUpdate) return;
+    setTogglingAutoUpdate(true);
+    try {
+      await onToggleAutoUpdate(next);
+    } finally {
+      setTogglingAutoUpdate(false);
+    }
+  };
+
+  const handleTriggerOtaUpdate = async () => {
+    if (!onTriggerProbeUpdate) return;
+    setTriggeringUpdate(true);
+    setUpdateFeedback('');
+    try {
+      const result = await onTriggerProbeUpdate();
+      if (!result.ok && result.error) {
+        setUpdateFeedback(result.error);
+      }
+    } finally {
+      setTriggeringUpdate(false);
+    }
+  };
+
+  const isLiveProbe = Boolean(probe?.connected && probe.mode === 'live');
+  const isUpdatingProbe = probe?.updateState === 'updating' || triggeringUpdate;
+  const isOutdatedProbe = Boolean(isLiveProbe && probe?.updateAvailable);
+  const isLegacyProbe = Boolean(isOutdatedProbe && !probe?.selfUpdateSupported);
+  const latestVersion = probe?.latestScriptVersion || latestScriptInfo.version;
+  const latestHashShort = (probe?.latestScriptHash || latestScriptInfo.hash).slice(0, 8);
+  const installedVersionLabel = probe?.scriptVersion
+    ? `v${probe.scriptVersion}`
+    : isLiveProbe
+      ? 'Legacy (unversioned)'
+      : 'Not connected';
+
   return (
     <div className="space-y-6">
+      {/* Router Script Version & Automatic Updates */}
+      <section
+        data-testid="probe-update-status-section"
+        className="app-surface border rounded-2xl p-5 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-semibold">Router Script Updates</h2>
+              {isUpdatingProbe ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-500">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>Updating...</span>
+                </span>
+              ) : isOutdatedProbe ? (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-500">
+                  <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Update available</span>
+                </span>
+              ) : isLiveProbe ? (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-500">
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Up to date</span>
+                </span>
+              ) : (
+                <span className="text-xs app-text-muted">Waiting for live router agent</span>
+              )}
+            </div>
+            <p className="text-xs app-text-muted max-w-2xl">
+              Installed:{' '}
+              <span className="font-mono app-text-secondary">{installedVersionLabel}</span>
+              {probe?.scriptHash ? (
+                <span className="font-mono app-text-muted"> ({probe.scriptHash.slice(0, 8)})</span>
+              ) : null}{' '}
+              · Latest:{' '}
+              <span className="font-mono app-text-secondary">v{latestVersion}</span>
+              <span className="font-mono app-text-muted"> ({latestHashShort})</span>
+            </p>
+            {probe?.updateMessage && (probe.updateState === 'updating' || probe.updateState === 'updated' || probe.updateState === 'error') && (
+              <p
+                className={`text-xs mt-1 ${
+                  probe.updateState === 'error'
+                    ? 'text-rose-500'
+                    : probe.updateState === 'updated'
+                      ? 'text-emerald-500'
+                      : 'text-sky-500'
+                }`}
+              >
+                {probe.updateMessage}
+              </p>
+            )}
+            {updateFeedback && (
+              <p role="alert" className="text-xs text-rose-500 mt-1">
+                {updateFeedback}
+              </p>
+            )}
+            {isLegacyProbe && (
+              <p className="text-xs app-text-muted mt-1">
+                Your router is running an older script without over-the-air updates. Run a one-time
+                SSH update below to enable automatic updates going forward.
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {onToggleAutoUpdate && (
+              <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  data-testid="setup-auto-update-toggle"
+                  disabled={togglingAutoUpdate}
+                  checked={probeAutoUpdate}
+                  onChange={(e) => void handleToggleAutoUpdate(e.target.checked)}
+                  className="h-4 w-4 rounded text-sky-500 focus:ring-sky-500"
+                />
+                <span>Auto-update</span>
+              </label>
+            )}
+
+            {isOutdatedProbe && probe?.selfUpdateSupported && onTriggerProbeUpdate && (
+              <button
+                type="button"
+                data-testid="probe-ota-update-btn"
+                disabled={isUpdatingProbe}
+                onClick={() => void handleTriggerOtaUpdate()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl app-btn-primary text-xs font-semibold disabled:opacity-60"
+              >
+                {isUpdatingProbe ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{isUpdatingProbe ? 'Updating...' : 'Update Now'}</span>
+              </button>
+            )}
+
+            {isLegacyProbe && (
+              <button
+                type="button"
+                data-testid="probe-legacy-ssh-btn"
+                onClick={() =>
+                  sshSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl app-btn-primary text-xs font-semibold"
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Update via SSH</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
       {/* Architecture & Config Form */}
       <section className="app-surface border rounded-2xl p-5 space-y-5">
         <div>
@@ -355,6 +520,7 @@ export function SetupView({
 
       {/* Direct SSH Update & Restart on Router */}
       <section
+        ref={sshSectionRef}
         data-testid="router-ssh-deploy-section"
         className="app-surface border rounded-2xl p-5 space-y-4"
       >

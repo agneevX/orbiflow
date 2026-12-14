@@ -28,6 +28,7 @@ export function generateRandomProbeToken(): string {
 
 export interface PersistedUserConfig {
   probeToken?: string;
+  probeAutoUpdate?: boolean;
   simulatorEnabled?: boolean;
   persistenceMode: PersistenceMode;
   cacheDir: string;
