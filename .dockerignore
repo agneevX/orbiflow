@@ -1,14 +1,22 @@
-node_modules
-dist
-data
-agent
-.git
-.github
-.playwright-cli
-.aistudio
-.env
-.env.*
-!.env.example
-*.log
-.DS_Store
-src/lib/*.test.ts
+# Strict allowlist: exclude everything by default so docs, tests, agent scripts,
+# local caches, and chat screenshots never enter the Docker build context.
+*
+
+!package.json
+!package-lock.json
+!index.html
+!tsconfig.json
+!vite.config.ts
+!server.ts
+!docker-entrypoint.sh
+!src/**
+!server/**
+!public/**
+
+# Exclude tests, AI Studio scratch uploads, and OS clutter inside allowed dirs
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+**/*.spec.tsx
+public/assets/aistudio/**
+**/.DS_Store

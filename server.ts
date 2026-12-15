@@ -1993,10 +1993,22 @@ async function startServer() {
     viteDevServer = vite;
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(DIST_PATH));
+    app.use(
+      express.static(DIST_PATH, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
       if (req.path.startsWith('/api/')) {
         res.status(404).json({ error: 'API route not found' });
+        return;
+      }
+      if (/\.(?:ico|png|svg|jpe?g|webp|gif|webmanifest|json|m?js|css|map|woff2?|ttf|txt|xml)$/i.test(req.path)) {
+        res.status(404).end();
         return;
       }
       res.sendFile(path.join(DIST_PATH, 'index.html'));
