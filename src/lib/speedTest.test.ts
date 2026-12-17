@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeAdaptiveDownBytes,
+  computeAdaptivePostBytes,
   computeSteadyStateMbps,
   formatSpeedTestScheduleLabel,
+  MAX_DOWN_REQUEST_BYTES,
+  MAX_UP_POST_BYTES_MULTI,
+  MAX_UP_POST_BYTES_SINGLE,
   parseCloudflareServerTiming,
   runCloudflareSpeedTest,
   sanitizeSpeedTestMode,
@@ -58,6 +63,38 @@ test('computeSteadyStateMbps trims initial slow-start dips and transient spikes'
   ];
   const steady = computeSteadyStateMbps(slices, 300);
   assert.ok(steady > 495 && steady < 515, `expected steady ~505 Mbps, got ${steady}`);
+
+  // Climbing single-stream TCP slow-start slices should reflect the upper plateau, not early ramp
+  const rampSlices = [
+    150, 280, 410, 540, 670, 790, 880, 920,
+    935, 940, 942, 938, 941, 939, 940, 943,
+  ];
+  const rampSteady = computeSteadyStateMbps(rampSlices, 650);
+  assert.ok(rampSteady >= 920 && rampSteady <= 945, `expected plateau ~939 Mbps, got ${rampSteady}`);
+});
+
+test('computeAdaptiveDownBytes scales aggressively without exceeding Cloudflare 100MB limit', () => {
+  // 25 MB in 200ms (~1 Gbps) should jump directly to MAX_DOWN_REQUEST_BYTES (90 MB < 100 MB 403 cliff)
+  const scaled = computeAdaptiveDownBytes(25_000_000, 25_000_000, 200);
+  assert.equal(scaled, MAX_DOWN_REQUEST_BYTES);
+  assert.ok(scaled < 100_000_000);
+
+  // Slow requests (>= 1500ms) keep current size
+  assert.equal(computeAdaptiveDownBytes(25_000_000, 25_000_000, 2200), 25_000_000);
+});
+
+test('computeAdaptivePostBytes scales fast uploads above legacy 4MB cap while protecting slow links', () => {
+  // Single stream 2 MB in 20ms (~800 Mbps) scales cleanly to MAX_UP_POST_BYTES_SINGLE (64 MB)
+  const fastSingle = computeAdaptivePostBytes(2_000_000, 2_000_000, 20, MAX_UP_POST_BYTES_SINGLE);
+  assert.equal(fastSingle, MAX_UP_POST_BYTES_SINGLE);
+
+  // Multi-stream worker 1 MB in 50ms (~160 Mbps/worker) scales toward 14 MB (up to 32 MB cap)
+  const fastMulti = computeAdaptivePostBytes(1_000_000, 1_000_000, 50, MAX_UP_POST_BYTES_MULTI);
+  assert.equal(fastMulti, 14_000_000);
+
+  // Slow upload (1 MB in 1000ms = 8 Mbps) stays compact so SO_SNDBUF does not bloat
+  const slow = computeAdaptivePostBytes(512_000, 1_000_000, 1000, MAX_UP_POST_BYTES_MULTI);
+  assert.equal(slow, 700_000);
 });
 
 test('runCloudflareSpeedTest measures latency, jitter, download, upload, and Cloudflare edge location', async () => {

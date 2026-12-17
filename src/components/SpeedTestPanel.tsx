@@ -42,8 +42,8 @@ interface SpeedTestPanelProps {
 const SPEED_TEST_MODE_STORAGE_KEY = 'orbiflow:speedTestMode';
 
 const MODE_OPTIONS: Array<{ value: SpeedTestMode; label: string; title: string }> = [
-  { value: 'both', label: 'Both', title: 'Run both multi-stream (8x) and single-stream (1x) tests' },
-  { value: 'multi', label: 'Multi', title: 'Run multi-stream (8x) throughput test only' },
+  { value: 'both', label: 'Both', title: 'Run both adaptive multi-stream (8–16x) and single-stream (1x) tests' },
+  { value: 'multi', label: 'Multi', title: 'Run adaptive multi-stream (8–16x) throughput test only' },
   { value: 'single', label: 'Single', title: 'Run single-stream (1x) throughput test only' },
 ];
 
@@ -246,11 +246,13 @@ export function SpeedTestPanel({
   };
 
   const runningMode = status.mode ?? selectedMode;
+  const runningMultiStreams =
+    status.multiStreams && status.multiStreams > 1 ? status.multiStreams : 8;
   const activeStreamSuffix =
     status.activeStreamMode === 'single'
       ? ' · 1x'
       : status.activeStreamMode === 'multi'
-        ? ' · 8x'
+        ? ` · ${runningMultiStreams}x`
         : '';
 
   const latestStreamsLabel =
@@ -277,7 +279,7 @@ export function SpeedTestPanel({
           >
             {isRunning ? (
               <>
-                Testing via Cloudflare ({formatModeLabel(runningMode)})
+                Testing via Cloudflare ({formatModeLabel(runningMode, status.multiStreams)})
                 {status.serverLocation ? ` · ${status.serverLocation}` : ''}
                 {status.trigger === 'scheduled' ? ' · Scheduled' : ''}
               </>
@@ -457,7 +459,7 @@ export function SpeedTestPanel({
               )}
               {status.liveDownloadMbps !== undefined && (
                 <span>
-                  ↓ {runningMode === 'single' ? '1x ' : runningMode === 'both' ? '8x ' : ''}
+                  ↓ {runningMode === 'single' ? '1x ' : runningMode === 'both' ? `${runningMultiStreams}x ` : ''}
                   {formatMbpsReadout(status.liveDownloadMbps)}
                 </span>
               )}
@@ -468,7 +470,7 @@ export function SpeedTestPanel({
               )}
               {status.liveUploadMbps !== undefined && (
                 <span>
-                  ↑ {runningMode === 'single' ? '1x ' : runningMode === 'both' ? '8x ' : ''}
+                  ↑ {runningMode === 'single' ? '1x ' : runningMode === 'both' ? `${runningMultiStreams}x ` : ''}
                   {formatMbpsReadout(status.liveUploadMbps)}
                 </span>
               )}

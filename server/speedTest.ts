@@ -9,6 +9,7 @@ import type {
 export const SPEED_TEST_SCHEDULE_OPTIONS = [0, 60, 360, 720, 1440] as const;
 export const SPEED_TEST_MODES: readonly SpeedTestMode[] = ['both', 'multi', 'single'] as const;
 export const DEFAULT_MULTI_STREAMS = 8;
+export const MAX_MULTI_STREAMS = 16;
 
 export function sanitizeSpeedTestMode(val: unknown): SpeedTestMode {
   if (val === 'multi' || val === 'single' || val === 'both') return val;
@@ -43,6 +44,7 @@ export interface SpeedTestProgressUpdate {
   phase: SpeedTestPhase;
   mode?: SpeedTestMode;
   activeStreamMode?: SpeedTestStreamMode;
+  multiStreams?: number;
   progressPct: number;
   livePingMs?: number;
   liveJitterMs?: number;
@@ -90,8 +92,25 @@ const CLOUDFLARE_DOWN_URL = `https://${CLOUDFLARE_HOST}/__down`;
 const CLOUDFLARE_UP_URL = `https://${CLOUDFLARE_HOST}/__up`;
 const CLOUDFLARE_META_URL = `https://${CLOUDFLARE_HOST}/meta`;
 
-// Shared 64 KB non-zero pseudo-random buffer for upload streaming (zero per-request allocation)
-const UPLOAD_CHUNK_SIZE = 65_536;
+// 1 MB Node stream buffer avoids 64 KB drain micro-stalls on multi-gigabit TLS sockets
+const SOCKET_HIGH_WATER_MARK = 1_048_576;
+
+// Cloudflare /__down returns HTTP 403 at bytes >= 100,000,000 and may 429-limit >= 10 MB
+// under heavy repeated testing; snap to verified payload tiers and step down cleanly on 429/403.
+export const MAX_DOWN_REQUEST_BYTES = 90_000_000;
+const INITIAL_DOWN_REQUEST_BYTES = 25_000_000;
+const DOWN_SIZE_LADDER = [1_000_000, 4_000_000, 9_000_000, 25_000_000, 50_000_000, MAX_DOWN_REQUEST_BYTES] as const;
+
+// Upload payload bounds (Cloudflare Workers accept 32-64 MB POSTs cleanly; adaptive sizing keeps
+// slow links free of kernel SO_SNDBUF bloat while giving fast links continuous >500ms streams)
+const MIN_UP_POST_BYTES = 512_000;
+const INITIAL_UP_POST_BYTES_MULTI = 1_000_000;
+const INITIAL_UP_POST_BYTES_SINGLE = 2_000_000;
+export const MAX_UP_POST_BYTES_MULTI = 32_000_000;
+export const MAX_UP_POST_BYTES_SINGLE = 64_000_000;
+
+// Shared 512 KB non-zero pseudo-random buffer for upload streaming (zero per-request allocation)
+const UPLOAD_CHUNK_SIZE = 524_288;
 const SHARED_UPLOAD_CHUNK = (() => {
   const buf = Buffer.allocUnsafe(UPLOAD_CHUNK_SIZE);
   let state = 0x9e3779b9;
@@ -203,8 +222,8 @@ export function computeJitter(samples: number[]): number {
 
 /**
  * Computes steady-state throughput (Mbps) from rolling 200ms slices by discarding
- * TCP slow-start / retransmit dips (lowest 25%) and micro-burst spikes (top 5%),
- * closely matching Ookla & Cloudflare Speedtest methodology.
+ * TCP slow-start ramp-up / retransmit dips (lowest 45%) and transient spikes (top 5%),
+ * closely matching Ookla & Cloudflare Speedtest plateau methodology.
  */
 export function computeSteadyStateMbps(slices: number[], fallbackMbps: number): number {
   const valid = slices.filter((v) => Number.isFinite(v) && v > 0);
@@ -216,11 +235,70 @@ export function computeSteadyStateMbps(slices: number[], fallbackMbps: number): 
     return Number(Math.max(avg, fallbackMbps).toFixed(1));
   }
   const sorted = [...valid].sort((a, b) => a - b);
-  const lowIdx = Math.floor(sorted.length * 0.25);
+  const lowIdx = Math.floor(sorted.length * 0.45);
   const highIdx = Math.max(lowIdx + 1, Math.ceil(sorted.length * 0.95));
   const core = sorted.slice(lowIdx, highIdx);
   const mean = core.reduce((a, b) => a + b, 0) / core.length;
   return Number(mean.toFixed(1));
+}
+
+/**
+ * Scales download chunk size based on measured per-request transfer speed so fast links
+ * quickly jump to ~1.8s continuous transfers without ever exceeding Cloudflare's 100 MB cap.
+ */
+export function computeAdaptiveDownBytes(
+  currentBytes: number,
+  receivedBytes: number,
+  reqElapsedMs: number,
+  maxBytes = MAX_DOWN_REQUEST_BYTES
+): number {
+  const safeMax = Math.max(1_000_000, maxBytes);
+  if (!Number.isFinite(receivedBytes) || receivedBytes <= 0 || reqElapsedMs >= 1500) {
+    return Math.min(safeMax, currentBytes);
+  }
+  const bytesPerSec = receivedBytes / Math.max(0.01, reqElapsedMs / 1000);
+  const target = Math.round(bytesPerSec * 1.8);
+  const desired = Math.min(safeMax, Math.max(currentBytes * 2, target));
+  // Snap up to the highest verified Cloudflare payload tier <= safeMax (or target)
+  let chosen = Math.min(safeMax, currentBytes);
+  for (const tier of DOWN_SIZE_LADDER) {
+    if (tier <= safeMax && (tier <= desired || tier === currentBytes)) {
+      chosen = Math.max(chosen, tier);
+    }
+  }
+  if (desired >= safeMax && safeMax >= MAX_DOWN_REQUEST_BYTES) {
+    return MAX_DOWN_REQUEST_BYTES;
+  }
+  return Math.min(safeMax, Math.max(chosen, currentBytes));
+}
+
+function stepDownDownBytes(failedBytes: number): number {
+  for (let i = DOWN_SIZE_LADDER.length - 1; i >= 0; i -= 1) {
+    if (DOWN_SIZE_LADDER[i] < failedBytes) {
+      return DOWN_SIZE_LADDER[i];
+    }
+  }
+  return 1_000_000;
+}
+
+/**
+ * Scales upload POST size based on confirmed HTTP-200 completion speed, targeting ~700ms per
+ * request so fast connections avoid RTT turnaround stalls while slow links stay responsive.
+ */
+export function computeAdaptivePostBytes(
+  currentBytes: number,
+  completedBytes: number,
+  reqElapsedMs: number,
+  maxBytes: number
+): number {
+  const safeMax = Math.max(MIN_UP_POST_BYTES, maxBytes);
+  if (!Number.isFinite(completedBytes) || completedBytes <= 0 || !Number.isFinite(reqElapsedMs)) {
+    return Math.min(safeMax, Math.max(MIN_UP_POST_BYTES, currentBytes));
+  }
+  const bytesPerSec = completedBytes / Math.max(0.01, reqElapsedMs / 1000);
+  const target = Math.round(bytesPerSec * 0.7);
+  const clamped = Math.max(MIN_UP_POST_BYTES, Math.min(safeMax, target));
+  return clamped > currentBytes ? clamped : Math.min(safeMax, currentBytes);
 }
 
 /**
@@ -492,23 +570,26 @@ async function measureLatencyNative(options: {
 
 async function measureDownloadNative(options: {
   streams: number;
+  maxAdaptiveStreams?: number;
   warmupMs: number;
   measureMs: number;
   signal?: AbortSignal;
-  onProgress?: (liveMbps: number, frac: number) => void;
-}): Promise<number> {
+  onProgress?: (liveMbps: number, frac: number, activeStreams: number) => void;
+}): Promise<{ mbps: number; peakStreams: number }> {
   const { streams, warmupMs, measureMs, signal, onProgress } = options;
+  const maxAdaptiveStreams = Math.max(streams, options.maxAdaptiveStreams ?? streams);
   const totalMs = warmupMs + measureMs;
   const agent = new https.Agent({
     keepAlive: true,
     keepAliveMsecs: 15_000,
-    maxSockets: streams,
-    maxFreeSockets: streams,
-  });
+    maxSockets: maxAdaptiveStreams,
+    maxFreeSockets: maxAdaptiveStreams,
+    highWaterMark: SOCKET_HIGH_WATER_MARK,
+  } as https.AgentOptions);
 
   try {
     throwIfAborted(signal);
-    // Pre-warm all sockets in parallel so TLS handshakes do not depress throughput
+    // Pre-warm initial sockets in parallel so TLS handshakes do not depress throughput
     await prewarmAgentSockets(agent, streams, `dl${streams}`, signal);
     throwIfAborted(signal);
 
@@ -519,11 +600,14 @@ async function measureDownloadNative(options: {
     let lastSliceBytes = 0;
     let lastSliceTime = start;
     const slices: number[] = [];
-    let chunkSize = 25_000_000;
+    let maxChunkCap = MAX_DOWN_REQUEST_BYTES;
+    let chunkSize = INITIAL_DOWN_REQUEST_BYTES;
     let seq = 0;
     let lastError: Error | null = null;
     const activeReqs = new Set<ReturnType<typeof https.request>>();
     let finished = false;
+    let launchedWorkers = streams;
+    const extraWorkerPromises: Promise<void>[] = [];
 
     const destroyAllActive = () => {
       finished = true;
@@ -539,6 +623,138 @@ async function measureDownloadNative(options: {
 
     const onAbort = () => destroyAllActive();
     signal?.addEventListener('abort', onAbort, { once: true });
+
+    const worker = async (workerIdx: number) => {
+      while (!finished && performance.now() - start < totalMs) {
+        if (signal?.aborted) break;
+        const reqBytes = Math.min(chunkSize, maxChunkCap);
+        const reqStart = performance.now();
+        let rateLimited = false;
+        await new Promise<void>((resolve) => {
+          let resolved = false;
+          let reqReceived = 0;
+          const done = () => {
+            if (!resolved) {
+              resolved = true;
+              resolve();
+            }
+          };
+
+          const req = https.request(
+            {
+              hostname: CLOUDFLARE_HOST,
+              path: `/__down?bytes=${reqBytes}&s=${workerIdx}_${seq++}&r=${Date.now()}`,
+              method: 'GET',
+              agent,
+              highWaterMark: SOCKET_HIGH_WATER_MARK,
+              headers: {
+                'Cache-Control': 'no-store',
+                'Accept-Encoding': 'identity',
+                'User-Agent': 'OrbiFlow-SpeedTest/2.0',
+              },
+            } as https.RequestOptions,
+            (res) => {
+              if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+                if ((res.statusCode === 429 || res.statusCode === 403) && reqBytes > 1_000_000) {
+                  // Cloudflare rate-limits >=10MB per-IP after heavy bursts (429) or rejects >=100MB (403);
+                  // immediately step down to smaller verified tiers (9MB / 4MB / 1MB) that stay open.
+                  const stepped = res.statusCode === 429 && reqBytes >= 10_000_000
+                    ? 9_000_000
+                    : stepDownDownBytes(reqBytes);
+                  maxChunkCap = Math.min(maxChunkCap, stepped);
+                  chunkSize = Math.min(chunkSize, maxChunkCap);
+                  if (res.statusCode === 429 && stepped <= 1_000_000) {
+                    rateLimited = true;
+                  }
+                  lastError = new Error(
+                    res.statusCode === 429
+                      ? 'Cloudflare rate-limited the speed test (HTTP 429)'
+                      : `Download stream returned HTTP ${res.statusCode}`
+                  );
+                } else if (res.statusCode === 429) {
+                  rateLimited = true;
+                  lastError = new Error('Cloudflare rate-limited the speed test (HTTP 429)');
+                } else if (res.statusCode && res.statusCode >= 400 && reqBytes > 4_000_000) {
+                  maxChunkCap = Math.min(maxChunkCap, stepDownDownBytes(reqBytes));
+                  chunkSize = Math.min(chunkSize, maxChunkCap);
+                } else {
+                  lastError = new Error(`Download stream returned HTTP ${res.statusCode ?? 0}`);
+                }
+                res.resume();
+                done();
+                return;
+              }
+              res.on('data', (chunk: Buffer) => {
+                totalBytes += chunk.length;
+                reqReceived += chunk.length;
+                if (finished || performance.now() - start >= totalMs) {
+                  req.destroy();
+                  done();
+                }
+              });
+              res.on('end', () => {
+                const reqElapsed = performance.now() - reqStart;
+                chunkSize = computeAdaptiveDownBytes(chunkSize, reqReceived, reqElapsed, maxChunkCap);
+                done();
+              });
+              res.on('error', (err) => {
+                if (!finished && !signal?.aborted) lastError = err;
+                done();
+              });
+            }
+          );
+
+          activeReqs.add(req);
+          req.setTimeout(5000, () => {
+            req.destroy();
+            done();
+          });
+          req.on('socket', (sock) => sock.setNoDelay(true));
+          req.on('error', (err) => {
+            if (!finished && !signal?.aborted) lastError = err;
+            done();
+          });
+          req.on('close', () => {
+            activeReqs.delete(req);
+            done();
+          });
+          req.end();
+        });
+        if (rateLimited && !finished && !signal?.aborted) {
+          await new Promise<void>((r) => {
+            const t = setTimeout(r, 350);
+            if (finished || signal?.aborted) {
+              clearTimeout(t);
+              r();
+            }
+          });
+        }
+      }
+    };
+
+    const maybeScaleWorkers = (elapsed: number, liveMbps: number) => {
+      if (
+        finished ||
+        maxAdaptiveStreams <= launchedWorkers ||
+        elapsed < 500 ||
+        elapsed > warmupMs - 250
+      ) {
+        return;
+      }
+      const desired =
+        liveMbps >= 600
+          ? maxAdaptiveStreams
+          : liveMbps >= 250
+            ? Math.min(maxAdaptiveStreams, Math.max(launchedWorkers, 12))
+            : launchedWorkers;
+      if (desired > launchedWorkers) {
+        const fromIdx = launchedWorkers;
+        launchedWorkers = desired;
+        for (let idx = fromIdx; idx < desired; idx += 1) {
+          extraWorkerPromises.push(worker(idx));
+        }
+      }
+    };
 
     const sampler = setInterval(() => {
       if (finished) return;
@@ -560,88 +776,25 @@ async function measureDownloadNative(options: {
       }
 
       const frac = Math.min(1, elapsed / totalMs);
+      const instantMbps = (totalBytes * 8) / Math.max(0.05, elapsed / 1000) / 1_000_000;
       const liveMbps =
         slices.length >= 2
-          ? computeSteadyStateMbps(slices, (totalBytes * 8) / Math.max(0.05, elapsed / 1000) / 1_000_000)
-          : Number(((totalBytes * 8) / Math.max(0.05, elapsed / 1000) / 1_000_000).toFixed(1));
-      onProgress?.(liveMbps, frac);
+          ? computeSteadyStateMbps(slices, instantMbps)
+          : Number(instantMbps.toFixed(1));
+      maybeScaleWorkers(elapsed, liveMbps);
+      onProgress?.(liveMbps, frac, launchedWorkers);
     }, 200);
     sampler.unref?.();
 
     const stopper = setTimeout(destroyAllActive, totalMs + 100);
     stopper.unref?.();
 
-    const worker = async (workerIdx: number) => {
-      while (!finished && performance.now() - start < totalMs) {
-        if (signal?.aborted) break;
-        const reqBytes = chunkSize;
-        const reqStart = performance.now();
-        await new Promise<void>((resolve) => {
-          let resolved = false;
-          const done = () => {
-            if (!resolved) {
-              resolved = true;
-              resolve();
-            }
-          };
-
-          const req = https.request(
-            {
-              hostname: CLOUDFLARE_HOST,
-              path: `/__down?bytes=${reqBytes}&s=${workerIdx}_${seq++}&r=${Date.now()}`,
-              method: 'GET',
-              agent,
-              headers: {
-                'Cache-Control': 'no-store',
-                'Accept-Encoding': 'identity',
-                'User-Agent': 'OrbiFlow-SpeedTest/2.0',
-              },
-            },
-            (res) => {
-              if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
-                lastError = new Error(`Download stream returned HTTP ${res.statusCode ?? 0}`);
-                res.resume();
-                done();
-                return;
-              }
-              res.on('data', (chunk: Buffer) => {
-                totalBytes += chunk.length;
-                if (finished || performance.now() - start >= totalMs) {
-                  req.destroy();
-                  done();
-                }
-              });
-              res.on('end', () => {
-                const reqElapsed = performance.now() - reqStart;
-                if (reqElapsed < 1500 && chunkSize < 100_000_000) {
-                  chunkSize = Math.min(100_000_000, chunkSize * 2);
-                }
-                done();
-              });
-              res.on('error', (err) => {
-                if (!finished && !signal?.aborted) lastError = err;
-                done();
-              });
-            }
-          );
-
-          activeReqs.add(req);
-          req.on('socket', (sock) => sock.setNoDelay(true));
-          req.on('error', (err) => {
-            if (!finished && !signal?.aborted) lastError = err;
-            done();
-          });
-          req.on('close', () => {
-            activeReqs.delete(req);
-            done();
-          });
-          req.end();
-        });
-      }
-    };
-
     try {
-      await Promise.all(Array.from({ length: streams }, (_, idx) => worker(idx)));
+      const initialPromises = Array.from({ length: streams }, (_, idx) => worker(idx));
+      await Promise.all(initialPromises);
+      if (extraWorkerPromises.length > 0) {
+        await Promise.all(extraWorkerPromises);
+      }
     } finally {
       clearTimeout(stopper);
       clearInterval(sampler);
@@ -660,7 +813,10 @@ async function measureDownloadNative(options: {
         ? ((totalBytes - steadyStartBytes) * 8) / ((endNow - steadyStartTime) / 1000) / 1_000_000
         : (totalBytes * 8) / Math.max(0.05, (endNow - start) / 1000) / 1_000_000;
 
-    return computeSteadyStateMbps(slices, steadyMbps);
+    return {
+      mbps: computeSteadyStateMbps(slices, steadyMbps),
+      peakStreams: launchedWorkers,
+    };
   } finally {
     agent.destroy();
   }
@@ -668,39 +824,44 @@ async function measureDownloadNative(options: {
 
 async function measureUploadNative(options: {
   streams: number;
+  maxAdaptiveStreams?: number;
   warmupMs: number;
   measureMs: number;
   signal?: AbortSignal;
-  onProgress?: (liveMbps: number, frac: number) => void;
-}): Promise<number> {
+  onProgress?: (liveMbps: number, frac: number, activeStreams: number) => void;
+}): Promise<{ mbps: number; peakStreams: number }> {
   const { streams, warmupMs, measureMs, signal, onProgress } = options;
+  const maxAdaptiveStreams = Math.max(streams, options.maxAdaptiveStreams ?? streams);
   const totalMs = warmupMs + measureMs;
   const agent = new https.Agent({
     keepAlive: true,
     keepAliveMsecs: 15_000,
-    maxSockets: streams,
-    maxFreeSockets: streams,
-  });
+    maxSockets: maxAdaptiveStreams,
+    maxFreeSockets: maxAdaptiveStreams,
+    highWaterMark: SOCKET_HIGH_WATER_MARK,
+  } as https.AgentOptions);
 
   try {
     throwIfAborted(signal);
-    // Pre-warm all sockets in parallel before starting upload timer
+    // Pre-warm initial sockets in parallel before starting upload timer
     await prewarmAgentSockets(agent, streams, `ul${streams}`, signal);
     throwIfAborted(signal);
 
     const start = performance.now();
-    // Track actual bytes pushed over TLS sockets in real time using socket.bytesWritten deltas
+    // Track actual bytes pushed to TCP sockets (excluding JS-buffered writableLength)
     const socketBaselines = new Map<import('node:net').Socket, number>();
     let archivedWireBytes = 0;
 
     const getTotalWireBytes = (): number => {
       let current = archivedWireBytes;
       for (const [sock, base] of socketBaselines.entries()) {
-        current += Math.max(0, sock.bytesWritten - base);
+        const jsQueued = typeof sock.writableLength === 'number' ? sock.writableLength : 0;
+        current += Math.max(0, sock.bytesWritten - jsQueued - base);
       }
       return current;
     };
 
+    let confirmedBytes = 0;
     let steadyStartBytes = 0;
     let steadyStartTime = 0;
     let lastSliceBytes = 0;
@@ -709,10 +870,12 @@ async function measureUploadNative(options: {
     let lastError: Error | null = null;
     const activeReqs = new Set<ReturnType<typeof https.request>>();
     let finished = false;
-    // Cloudflare's /__up Worker responds reliably to 1–4 MB POST bodies, whereas >=10 MB
-    // HTTP/1.1 POSTs can stall on edge buffering. Start at 2 MB and scale to 4 MB on fast links.
-    let currentPostBytes = 2_000_000;
-    const MAX_POST_BYTES = 4_000_000;
+    let maxAllowedPostBytes =
+      streams === 1 ? MAX_UP_POST_BYTES_SINGLE : MAX_UP_POST_BYTES_MULTI;
+    let currentPostBytes =
+      streams === 1 ? INITIAL_UP_POST_BYTES_SINGLE : INITIAL_UP_POST_BYTES_MULTI;
+    let launchedWorkers = streams;
+    const extraWorkerPromises: Promise<void>[] = [];
 
     const destroyAllActive = () => {
       finished = true;
@@ -739,50 +902,23 @@ async function measureUploadNative(options: {
           : overallMbps;
 
       const activeSlices = slices.filter((v) => Number.isFinite(v) && v > 0);
-      // Only use slice-trimmed steady mean when upload flow is continuously saturated (>=60% active ticks);
-      // otherwise use the sustained post-warmup wire rate to avoid inflating on burst+pause cycles.
-      if (slices.length >= 4 && activeSlices.length / slices.length >= 0.6) {
-        return computeSteadyStateMbps(activeSlices, steadyWindowMbps);
+      // Use plateau slice scoring when upload flow is continuously streaming (>=70% active ticks);
+      // otherwise use the sustained post-warmup wire rate to avoid inflating on SO_SNDBUF burst+drain cycles.
+      if (slices.length >= 4 && activeSlices.length / slices.length >= 0.7) {
+        return computeSteadyStateMbps(slices, steadyWindowMbps);
       }
       return Number(Math.max(0, steadyWindowMbps).toFixed(1));
     };
-
-    const sampler = setInterval(() => {
-      if (finished) return;
-      const now = performance.now();
-      const elapsed = now - start;
-      const totalWire = getTotalWireBytes();
-      const dtSec = (now - lastSliceTime) / 1000;
-      const db = Math.max(0, totalWire - lastSliceBytes);
-      lastSliceBytes = totalWire;
-      lastSliceTime = now;
-
-      if (elapsed >= warmupMs) {
-        if (steadyStartTime === 0) {
-          steadyStartTime = now;
-          steadyStartBytes = totalWire;
-        }
-        if (dtSec >= 0.05) {
-          slices.push((db * 8) / dtSec / 1_000_000);
-        }
-      }
-
-      const frac = Math.min(1, elapsed / totalMs);
-      onProgress?.(computeUploadMbps(now, totalWire), frac);
-    }, 200);
-    sampler.unref?.();
-
-    const stopper = setTimeout(destroyAllActive, totalMs + 100);
-    stopper.unref?.();
 
     const worker = async (workerIdx: number) => {
       let seq = 0;
       while (!finished && performance.now() - start < totalMs) {
         if (signal?.aborted) break;
-        const postBytes = currentPostBytes;
+        const postBytes = Math.min(currentPostBytes, maxAllowedPostBytes);
         const reqStart = performance.now();
         seq += 1;
 
+        let rateLimited = false;
         await new Promise<void>((resolve) => {
           let resolved = false;
           const done = () => {
@@ -798,22 +934,38 @@ async function measureUploadNative(options: {
               path: `/__up?w=${workerIdx}&n=${seq}`,
               method: 'POST',
               agent,
+              highWaterMark: SOCKET_HIGH_WATER_MARK,
               headers: {
                 'Content-Type': 'application/octet-stream',
                 'Content-Length': postBytes,
                 'Cache-Control': 'no-store',
                 'User-Agent': 'OrbiFlow-SpeedTest/2.0',
               },
-            },
+            } as https.RequestOptions,
             (res) => {
-              if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
-                lastError = new Error(`Upload stream returned HTTP ${res.statusCode ?? 0}`);
+              const okStatus = Boolean(res.statusCode && res.statusCode >= 200 && res.statusCode < 300);
+              if (!okStatus) {
+                if (res.statusCode === 429) {
+                  rateLimited = true;
+                  lastError = new Error('Cloudflare rate-limited the speed test (HTTP 429)');
+                } else if (res.statusCode && res.statusCode >= 400 && postBytes > 2_000_000) {
+                  maxAllowedPostBytes = Math.max(2_000_000, Math.floor(postBytes * 0.5));
+                  currentPostBytes = Math.min(currentPostBytes, maxAllowedPostBytes);
+                } else {
+                  lastError = new Error(`Upload stream returned HTTP ${res.statusCode ?? 0}`);
+                }
               }
               res.resume();
               res.on('end', () => {
-                const reqMs = performance.now() - reqStart;
-                if (reqMs < 150 && currentPostBytes < MAX_POST_BYTES) {
-                  currentPostBytes = MAX_POST_BYTES;
+                if (okStatus) {
+                  confirmedBytes += postBytes;
+                  const reqMs = performance.now() - reqStart;
+                  currentPostBytes = computeAdaptivePostBytes(
+                    currentPostBytes,
+                    postBytes,
+                    reqMs,
+                    maxAllowedPostBytes
+                  );
                 }
                 done();
               });
@@ -823,8 +975,12 @@ async function measureUploadNative(options: {
 
           activeReqs.add(req);
 
-          // Recover immediately if an individual edge POST stalls waiting for response
-          req.setTimeout(2500, () => {
+          // Recover cleanly if an edge POST stalls on slow links or WAF limit
+          req.setTimeout(3500, () => {
+            if (postBytes > 2_000_000) {
+              maxAllowedPostBytes = Math.max(2_000_000, Math.floor(postBytes * 0.5));
+              currentPostBytes = Math.min(currentPostBytes, maxAllowedPostBytes);
+            }
             req.destroy();
             done();
           });
@@ -877,11 +1033,81 @@ async function measureUploadNative(options: {
 
           pump();
         });
+        if (rateLimited && !finished && !signal?.aborted) {
+          await new Promise<void>((r) => {
+            const t = setTimeout(r, 350);
+            if (finished || signal?.aborted) {
+              clearTimeout(t);
+              r();
+            }
+          });
+        }
       }
     };
 
+    const maybeScaleWorkers = (elapsed: number) => {
+      if (
+        finished ||
+        maxAdaptiveStreams <= launchedWorkers ||
+        elapsed < 500 ||
+        elapsed > warmupMs - 250 ||
+        confirmedBytes === 0
+      ) {
+        return;
+      }
+      // Scale concurrency only when confirmed HTTP-200 throughput proves fast link capacity,
+      // avoiding bufferbloat on slow connections where SO_SNDBUF initially buffers writes.
+      const confirmedMbps = (confirmedBytes * 8) / Math.max(0.05, elapsed / 1000) / 1_000_000;
+      const desired =
+        confirmedMbps >= 500
+          ? maxAdaptiveStreams
+          : confirmedMbps >= 200
+            ? Math.min(maxAdaptiveStreams, Math.max(launchedWorkers, 12))
+            : launchedWorkers;
+      if (desired > launchedWorkers) {
+        const fromIdx = launchedWorkers;
+        launchedWorkers = desired;
+        for (let idx = fromIdx; idx < desired; idx += 1) {
+          extraWorkerPromises.push(worker(idx));
+        }
+      }
+    };
+
+    const sampler = setInterval(() => {
+      if (finished) return;
+      const now = performance.now();
+      const elapsed = now - start;
+      const totalWire = getTotalWireBytes();
+      const dtSec = (now - lastSliceTime) / 1000;
+      const db = Math.max(0, totalWire - lastSliceBytes);
+      lastSliceBytes = totalWire;
+      lastSliceTime = now;
+
+      if (elapsed >= warmupMs) {
+        if (steadyStartTime === 0) {
+          steadyStartTime = now;
+          steadyStartBytes = totalWire;
+        }
+        if (dtSec >= 0.05) {
+          slices.push((db * 8) / dtSec / 1_000_000);
+        }
+      }
+
+      maybeScaleWorkers(elapsed);
+      const frac = Math.min(1, elapsed / totalMs);
+      onProgress?.(computeUploadMbps(now, totalWire), frac, launchedWorkers);
+    }, 200);
+    sampler.unref?.();
+
+    const stopper = setTimeout(destroyAllActive, totalMs + 100);
+    stopper.unref?.();
+
     try {
-      await Promise.all(Array.from({ length: streams }, (_, idx) => worker(idx)));
+      const initialPromises = Array.from({ length: streams }, (_, idx) => worker(idx));
+      await Promise.all(initialPromises);
+      if (extraWorkerPromises.length > 0) {
+        await Promise.all(extraWorkerPromises);
+      }
     } finally {
       clearTimeout(stopper);
       clearInterval(sampler);
@@ -895,7 +1121,10 @@ async function measureUploadNative(options: {
       throw lastError || new Error('Upload speed test failed');
     }
 
-    return computeUploadMbps(performance.now(), totalWire);
+    return {
+      mbps: computeUploadMbps(performance.now(), totalWire),
+      peakStreams: launchedWorkers,
+    };
   } finally {
     agent.destroy();
   }
@@ -1154,10 +1383,15 @@ export async function runCloudflareSpeedTest(
 
   const mode = sanitizeSpeedTestMode(options.mode ?? 'both');
   const signal = options.signal;
-  const multiStreams = Math.max(2, Math.min(12, options.concurrency ?? DEFAULT_MULTI_STREAMS));
-  const latencySamples = Math.max(4, options.latencySamples ?? 14);
-  const warmupMs = Math.max(300, options.warmupDurationMs ?? 1200);
-  const defaultPhaseMs = mode === 'both' ? 4200 : 5800;
+  const hasExplicitConcurrency = options.concurrency !== undefined;
+  const baseMultiStreams = Math.max(2, Math.min(24, options.concurrency ?? DEFAULT_MULTI_STREAMS));
+  const maxMultiAdaptiveStreams = hasExplicitConcurrency
+    ? baseMultiStreams
+    : Math.max(baseMultiStreams, MAX_MULTI_STREAMS);
+  const latencySamples = Math.max(4, options.latencySamples ?? 10);
+  const multiWarmupMs = Math.max(300, options.warmupDurationMs ?? 1500);
+  const singleWarmupMs = Math.max(300, options.warmupDurationMs ?? 1800);
+  const defaultPhaseMs = mode === 'both' ? 4800 : 6200;
   const dlMeasureMs = Math.max(1000, options.downloadDurationMs ?? defaultPhaseMs);
   const ulMeasureMs = Math.max(1000, options.uploadDurationMs ?? defaultPhaseMs);
 
@@ -1191,26 +1425,31 @@ export async function runCloudflareSpeedTest(
   let singleDownloadMbps: number | undefined;
   let uploadMbps = 0;
   let singleUploadMbps: number | undefined;
+  let peakMultiStreams = baseMultiStreams;
 
   if (mode === 'both') {
-    // Phase 2a: Multi-threaded Download (8 parallel pre-warmed streams)
+    // Phase 2a: Multi-threaded Download (8->16 adaptive pre-warmed streams)
     emit({
       phase: 'download',
       activeStreamMode: 'multi',
+      multiStreams: peakMultiStreams,
       progressPct: 12,
       livePingMs: pingMs,
       liveJitterMs: jitterMs,
       ...(serverLocation ? { serverLocation } : {}),
     });
-    downloadMbps = await measureDownloadNative({
-      streams: multiStreams,
-      warmupMs,
+    const dlMulti = await measureDownloadNative({
+      streams: baseMultiStreams,
+      maxAdaptiveStreams: maxMultiAdaptiveStreams,
+      warmupMs: multiWarmupMs,
       measureMs: dlMeasureMs,
       signal,
-      onProgress: (liveDownloadMbps, frac) => {
+      onProgress: (liveDownloadMbps, frac, activeStreams) => {
+        peakMultiStreams = Math.max(peakMultiStreams, activeStreams);
         emit({
           phase: 'download',
           activeStreamMode: 'multi',
+          multiStreams: activeStreams,
           progressPct: 12 + frac * 22,
           livePingMs: pingMs,
           liveJitterMs: jitterMs,
@@ -1219,26 +1458,30 @@ export async function runCloudflareSpeedTest(
         });
       },
     });
+    downloadMbps = dlMulti.mbps;
+    peakMultiStreams = Math.max(peakMultiStreams, dlMulti.peakStreams);
 
     // Phase 2b: Single-threaded Download (1 pre-warmed stream)
     emit({
       phase: 'download',
       activeStreamMode: 'single',
+      multiStreams: peakMultiStreams,
       progressPct: 34,
       livePingMs: pingMs,
       liveJitterMs: jitterMs,
       liveDownloadMbps: downloadMbps,
       ...(serverLocation ? { serverLocation } : {}),
     });
-    singleDownloadMbps = await measureDownloadNative({
+    const dlSingle = await measureDownloadNative({
       streams: 1,
-      warmupMs,
+      warmupMs: singleWarmupMs,
       measureMs: dlMeasureMs,
       signal,
       onProgress: (liveSingleDownloadMbps, frac) => {
         emit({
           phase: 'download',
           activeStreamMode: 'single',
+          multiStreams: peakMultiStreams,
           progressPct: 34 + frac * 20,
           livePingMs: pingMs,
           liveJitterMs: jitterMs,
@@ -1248,11 +1491,13 @@ export async function runCloudflareSpeedTest(
         });
       },
     });
+    singleDownloadMbps = dlSingle.mbps;
 
-    // Phase 3a: Multi-threaded Upload (8 parallel pre-warmed streams, real-time bytesWritten)
+    // Phase 3a: Multi-threaded Upload (adaptive 8->16 pre-warmed streams)
     emit({
       phase: 'upload',
       activeStreamMode: 'multi',
+      multiStreams: peakMultiStreams,
       progressPct: 54,
       livePingMs: pingMs,
       liveJitterMs: jitterMs,
@@ -1260,15 +1505,18 @@ export async function runCloudflareSpeedTest(
       liveSingleDownloadMbps: singleDownloadMbps,
       ...(serverLocation ? { serverLocation } : {}),
     });
-    uploadMbps = await measureUploadNative({
-      streams: multiStreams,
-      warmupMs,
+    const ulMulti = await measureUploadNative({
+      streams: baseMultiStreams,
+      maxAdaptiveStreams: maxMultiAdaptiveStreams,
+      warmupMs: multiWarmupMs,
       measureMs: ulMeasureMs,
       signal,
-      onProgress: (liveUploadMbps, frac) => {
+      onProgress: (liveUploadMbps, frac, activeStreams) => {
+        peakMultiStreams = Math.max(peakMultiStreams, activeStreams);
         emit({
           phase: 'upload',
           activeStreamMode: 'multi',
+          multiStreams: activeStreams,
           progressPct: 54 + frac * 23,
           livePingMs: pingMs,
           liveJitterMs: jitterMs,
@@ -1279,11 +1527,14 @@ export async function runCloudflareSpeedTest(
         });
       },
     });
+    uploadMbps = ulMulti.mbps;
+    peakMultiStreams = Math.max(peakMultiStreams, ulMulti.peakStreams);
 
     // Phase 3b: Single-threaded Upload (1 pre-warmed stream)
     emit({
       phase: 'upload',
       activeStreamMode: 'single',
+      multiStreams: peakMultiStreams,
       progressPct: 77,
       livePingMs: pingMs,
       liveJitterMs: jitterMs,
@@ -1292,15 +1543,16 @@ export async function runCloudflareSpeedTest(
       liveUploadMbps: uploadMbps,
       ...(serverLocation ? { serverLocation } : {}),
     });
-    singleUploadMbps = await measureUploadNative({
+    const ulSingle = await measureUploadNative({
       streams: 1,
-      warmupMs,
+      warmupMs: singleWarmupMs,
       measureMs: ulMeasureMs,
       signal,
       onProgress: (liveSingleUploadMbps, frac) => {
         emit({
           phase: 'upload',
           activeStreamMode: 'single',
+          multiStreams: peakMultiStreams,
           progressPct: 77 + frac * 22,
           livePingMs: pingMs,
           liveJitterMs: jitterMs,
@@ -1312,6 +1564,7 @@ export async function runCloudflareSpeedTest(
         });
       },
     });
+    singleUploadMbps = ulSingle.mbps;
   } else if (mode === 'single') {
     emit({
       phase: 'download',
@@ -1321,9 +1574,9 @@ export async function runCloudflareSpeedTest(
       liveJitterMs: jitterMs,
       ...(serverLocation ? { serverLocation } : {}),
     });
-    singleDownloadMbps = await measureDownloadNative({
+    const dlSingle = await measureDownloadNative({
       streams: 1,
-      warmupMs,
+      warmupMs: singleWarmupMs,
       measureMs: dlMeasureMs,
       signal,
       onProgress: (liveSingleDownloadMbps, frac) => {
@@ -1339,6 +1592,7 @@ export async function runCloudflareSpeedTest(
         });
       },
     });
+    singleDownloadMbps = dlSingle.mbps;
     downloadMbps = singleDownloadMbps;
 
     emit({
@@ -1351,9 +1605,9 @@ export async function runCloudflareSpeedTest(
       liveSingleDownloadMbps: singleDownloadMbps,
       ...(serverLocation ? { serverLocation } : {}),
     });
-    singleUploadMbps = await measureUploadNative({
+    const ulSingle = await measureUploadNative({
       streams: 1,
-      warmupMs,
+      warmupMs: singleWarmupMs,
       measureMs: ulMeasureMs,
       signal,
       onProgress: (liveSingleUploadMbps, frac) => {
@@ -1371,25 +1625,30 @@ export async function runCloudflareSpeedTest(
         });
       },
     });
+    singleUploadMbps = ulSingle.mbps;
     uploadMbps = singleUploadMbps;
   } else {
     emit({
       phase: 'download',
       activeStreamMode: 'multi',
+      multiStreams: peakMultiStreams,
       progressPct: 12,
       livePingMs: pingMs,
       liveJitterMs: jitterMs,
       ...(serverLocation ? { serverLocation } : {}),
     });
-    downloadMbps = await measureDownloadNative({
-      streams: multiStreams,
-      warmupMs,
+    const dlMulti = await measureDownloadNative({
+      streams: baseMultiStreams,
+      maxAdaptiveStreams: maxMultiAdaptiveStreams,
+      warmupMs: multiWarmupMs,
       measureMs: dlMeasureMs,
       signal,
-      onProgress: (liveDownloadMbps, frac) => {
+      onProgress: (liveDownloadMbps, frac, activeStreams) => {
+        peakMultiStreams = Math.max(peakMultiStreams, activeStreams);
         emit({
           phase: 'download',
           activeStreamMode: 'multi',
+          multiStreams: activeStreams,
           progressPct: 12 + frac * 44,
           livePingMs: pingMs,
           liveJitterMs: jitterMs,
@@ -1398,25 +1657,31 @@ export async function runCloudflareSpeedTest(
         });
       },
     });
+    downloadMbps = dlMulti.mbps;
+    peakMultiStreams = Math.max(peakMultiStreams, dlMulti.peakStreams);
 
     emit({
       phase: 'upload',
       activeStreamMode: 'multi',
+      multiStreams: peakMultiStreams,
       progressPct: 56,
       livePingMs: pingMs,
       liveJitterMs: jitterMs,
       liveDownloadMbps: downloadMbps,
       ...(serverLocation ? { serverLocation } : {}),
     });
-    uploadMbps = await measureUploadNative({
-      streams: multiStreams,
-      warmupMs,
+    const ulMulti = await measureUploadNative({
+      streams: baseMultiStreams,
+      maxAdaptiveStreams: maxMultiAdaptiveStreams,
+      warmupMs: multiWarmupMs,
       measureMs: ulMeasureMs,
       signal,
-      onProgress: (liveUploadMbps, frac) => {
+      onProgress: (liveUploadMbps, frac, activeStreams) => {
+        peakMultiStreams = Math.max(peakMultiStreams, activeStreams);
         emit({
           phase: 'upload',
           activeStreamMode: 'multi',
+          multiStreams: activeStreams,
           progressPct: 56 + frac * 43,
           livePingMs: pingMs,
           liveJitterMs: jitterMs,
@@ -1426,10 +1691,13 @@ export async function runCloudflareSpeedTest(
         });
       },
     });
+    uploadMbps = ulMulti.mbps;
+    peakMultiStreams = Math.max(peakMultiStreams, ulMulti.peakStreams);
   }
 
   emit({
     phase: 'upload',
+    ...(mode !== 'single' ? { multiStreams: peakMultiStreams } : {}),
     progressPct: 100,
     livePingMs: pingMs,
     liveJitterMs: jitterMs,
@@ -1446,7 +1714,7 @@ export async function runCloudflareSpeedTest(
     uploadMbps,
     ...(singleDownloadMbps !== undefined ? { singleDownloadMbps } : {}),
     ...(singleUploadMbps !== undefined ? { singleUploadMbps } : {}),
-    ...(mode !== 'single' ? { multiStreams } : {}),
+    ...(mode !== 'single' ? { multiStreams: peakMultiStreams } : {}),
     pingMs,
     jitterMs,
     ...(serverLocation ? { serverLocation } : {}),

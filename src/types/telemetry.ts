@@ -503,6 +503,7 @@ export interface SpeedTestStatus {
   phase?: SpeedTestPhase;
   mode?: SpeedTestMode;
   activeStreamMode?: SpeedTestStreamMode;
+  multiStreams?: number;
   progressPct: number;
   trigger?: SpeedTestTrigger;
   startedAt?: number;
