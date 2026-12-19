@@ -12,7 +12,13 @@ import {
   parseSatelliteSshOutput,
   toPublicSatelliteConfig,
 } from './topology';
-import { convertProbeToTelemetry, validateSatelliteInput } from '../../server/satellitePoller';
+import {
+  convertProbeToTelemetry,
+  hasSatelliteParentCycle,
+  sanitizeSatellitePortsConfig,
+  validateSatelliteInput,
+} from '../../server/satellitePoller';
+import { TrafficMonitorEngine } from './telemetryEngine';
 import { DEFAULT_FEATURE_VISIBILITY, DEFAULT_TABLE_PREFERENCES } from './tablePreferences';
 import type { DashboardSnapshot, HostSummary, SatelliteConfig } from '../types/telemetry';
 
@@ -888,3 +894,259 @@ test('convertProbeToTelemetry resolves true Orbi Wi-Fi and Ethernet backhaul neg
   assert.equal(ethRes.telemetry.ports.find((p) => p.id === 'port2')?.duplex, 'full');
 });
 
+test('OpenWrt AP 6-port swconfig maps only 3 configured physical ports (including port5) and preserves labels/roles', () => {
+  const openwrtOutput = [
+    '===META===',
+    'HOST=OpenWrt-Office',
+    'UPTIME=9000.00 18000.00',
+    '===ROUTE===',
+    'default via 192.168.1.1 dev br-lan',
+    '192.168.1.1      0x1         0x2         c0:ff:ee:00:00:01     *        br-lan',
+    '192.168.1.55     0x1         0x2         de:ad:be:ef:00:55     *        br-lan',
+    '===BRIF===',
+    'eth0|0x1',
+    '===IFACES===',
+    'eth0|up|1000|full|9000000|4000000|0|aa:bb:cc:00:00:10',
+    'wlan0|up|0|unknown|3000000|1500000|1|aa:bb:cc:00:00:11',
+    '===SWCONFIG===',
+    'Port 0:',
+    '  link: port:0 link:up speed:1000baseT full-duplex',
+    '  RxGoodByte : 999999',
+    '  TxByte     : 888888',
+    'Port 1:',
+    '  link: port:1 link:up speed:1000baseT full-duplex',
+    '  RxGoodByte : 4000000',
+    '  TxByte     : 2000000',
+    'Port 2:',
+    '  link: port:2 link:down',
+    '  RxGoodByte : 0',
+    '  TxByte     : 0',
+    'Port 3:',
+    '  link: port:3 link:up speed:100baseT full-duplex',
+    '  RxGoodByte : 1200000',
+    '  TxByte     : 600000',
+    'Port 4:',
+    '  link: port:4 link:down',
+    '  RxGoodByte : 0',
+    '  TxByte     : 0',
+    'Port 5:',
+    '  link: port:5 link:up speed:2500baseT full-duplex',
+    '  RxGoodByte : 8000000',
+    '  TxByte     : 5000000',
+    'VLAN 1:',
+    '  ports: 0t 1 2 3 4 5',
+    '===SWITCH_FDB===',
+    'Port 5: MAC c0:ff:ee:00:00:01',
+    'Port 1: MAC de:ad:be:ef:00:55',
+    '===WIFI_INFO===',
+    'Interface wlan0',
+    '  type AP',
+    '===WIFI===',
+    'WIFI_IF=wlan0',
+    'Station 11:22:33:44:55:66 (on wlan0)',
+    '  rx bytes: 150000',
+    '  tx bytes: 300000',
+    '  signal: -58 dBm',
+    '  tx bitrate: 866.7 MBit/s',
+    '  rx bitrate: 780.0 MBit/s',
+  ].join('\n');
+
+  const cfg: SatelliteConfig = {
+    id: 'ap-openwrt',
+    name: 'Office OpenWrt AP',
+    host: '192.168.1.20',
+    port: 22,
+    username: 'root',
+    authMethod: 'password',
+    password: 'secret',
+    parentId: 'sat-living',
+    ports: [
+      { id: 'port5', label: 'Uplink', enabled: true, role: 'backhaul' },
+      { id: 'port1', label: 'Workstation', enabled: true, role: 'lan' },
+      { id: 'port3', label: 'Printer', enabled: true, role: 'lan' },
+    ],
+    pollIntervalSec: 5,
+    enabled: true,
+  };
+
+  assert.equal(validateSatelliteInput(cfg).ok, true);
+  const pub = toPublicSatelliteConfig(cfg);
+  assert.equal(pub.parentId, 'sat-living');
+  assert.equal(pub.ports?.length, 3);
+  assert.equal('password' in pub, false);
+
+  const first = convertProbeToTelemetry(cfg, openwrtOutput, null, 1_700_000_000_000);
+  // All 6 raw swconfig ports are exposed for UI configuration
+  assert.equal(first.discoveredPorts.length, 6);
+  assert.equal(first.discoveredPorts.find((p) => p.id === 'port0')?.isCpuPort, true);
+  assert.equal(first.discoveredPorts.find((p) => p.id === 'port5')?.speedMbps, 2500);
+
+  // Only the 3 configured ports are emitted in telemetry, preserving order, labels, roles, and port5
+  assert.equal(first.telemetry.parentId, 'sat-living');
+  assert.equal(first.telemetry.portsConfigured, true);
+  assert.deepEqual(
+    first.telemetry.ports.map((p) => ({
+      id: p.id,
+      label: p.label,
+      role: p.role,
+      speedMbps: p.speedMbps,
+    })),
+    [
+      { id: 'port5', label: 'Uplink', role: 'backhaul', speedMbps: 2500 },
+      { id: 'port1', label: 'Workstation', role: 'lan', speedMbps: 1000 },
+      { id: 'port3', label: 'Printer', role: 'lan', speedMbps: 100 },
+    ]
+  );
+
+  // Backhaul is resolved from configured backhaul port5, and wired client on port1 is attributed
+  assert.equal(first.telemetry.backhaulType, 'ethernet');
+  assert.equal(first.telemetry.backhaulIface, 'port5');
+  assert.equal(first.telemetry.backhaulSpeedMbps, 2500);
+  assert.equal(
+    first.telemetry.clients.find((c) => c.mac === 'de:ad:be:ef:00:55')?.portOrRadio,
+    'Workstation'
+  );
+  assert.equal(
+    first.telemetry.clients.some((c) => c.mac === 'c0:ff:ee:00:00:01'),
+    false
+  );
+  assert.equal(
+    first.telemetry.clients.find((c) => c.mac === '11:22:33:44:55:66')?.wifiTxMbps,
+    867
+  );
+
+  // Verify TrafficMonitorEngine preserves configured port5 / custom labels without dropping >= 5 or overwriting to LAN N
+  const engine = new TrafficMonitorEngine();
+  engine.setSimulatorEnabled(false);
+  engine.setSshSatellites([first.telemetry]);
+  const snapSat = engine.getSnapshot().topology?.satellites.find((s) => s.id === 'ap-openwrt');
+  assert.ok(snapSat);
+  assert.equal(snapSat.parentId, 'sat-living');
+  assert.deepEqual(
+    snapSat.ports.map((p) => ({ id: p.id, label: p.label, role: p.role })),
+    [
+      { id: 'port5', label: 'Uplink', role: 'backhaul' },
+      { id: 'port1', label: 'Workstation', role: 'lan' },
+      { id: 'port3', label: 'Printer', role: 'lan' },
+    ]
+  );
+});
+
+test('hasSatelliteParentCycle and validateSatelliteInput reject self-links and circular chains', () => {
+  assert.equal(
+    validateSatelliteInput({ name: 'Self AP', host: '192.168.1.5', id: 'ap-1', parentId: 'ap-1' }).ok,
+    false
+  );
+  assert.equal(
+    validateSatelliteInput({
+      name: 'Bad Ports',
+      host: '192.168.1.5',
+      ports: [{ id: 'port1;rm -rf /', label: 'LAN 1' }],
+    }).ok,
+    false
+  );
+  assert.equal(sanitizeSatellitePortsConfig([{ id: 'port1', label: 'A' }, { id: 'port1', label: 'Dup' }]).length, 1);
+
+  const configs = [
+    { id: 'sat-a', parentId: 'router' },
+    { id: 'sat-b', parentId: 'sat-a' },
+    { id: 'sat-c', parentId: 'sat-b' },
+  ];
+  assert.equal(hasSatelliteParentCycle('sat-a', 'sat-c', configs), true);
+  assert.equal(hasSatelliteParentCycle('sat-a', 'sat-b', configs), true);
+  assert.equal(hasSatelliteParentCycle('sat-c', 'sat-a', configs), false);
+  assert.equal(hasSatelliteParentCycle('sat-d', 'sat-c', configs), false);
+});
+
+test('buildTopologyGraph supports chained AP hierarchy and handles cycles safely', () => {
+  const client = makeHost({
+    ip: '192.168.1.120',
+    mac: 'de:ad:be:ef:01:20',
+    hostname: 'office-pc',
+    vendor: 'Intel',
+    rxBps: 500_000,
+    txBps: 100_000,
+    totalBytes: 1_000_000,
+    activeFlows: 2,
+    connectionType: 'ethernet',
+  });
+
+  const baseSnapshot = makeSnapshot();
+  baseSnapshot.hosts = [client];
+  baseSnapshot.topology = {
+    routerPorts: [],
+    routerWanSpeedMbps: 1000,
+    routerClients: [],
+    satelliteConfigs: [],
+    satellites: [
+      {
+        id: 'sat-a',
+        name: 'Living Room Sat',
+        host: '192.168.1.2',
+        connected: true,
+        source: 'ssh',
+        lastSeen: Date.now(),
+        uptimeSec: 500,
+        parentId: 'router',
+        backhaulType: 'ethernet',
+        backhaulIface: 'port1',
+        backhaulSpeedMbps: 2500,
+        rxBps: 0,
+        txBps: 0,
+        rxBytes: 0,
+        txBytes: 0,
+        ports: [],
+        clients: [],
+      },
+      {
+        id: 'ap-b',
+        name: 'Office OpenWrt AP',
+        host: '192.168.1.20',
+        connected: true,
+        source: 'ssh',
+        lastSeen: Date.now(),
+        uptimeSec: 500,
+        parentId: 'sat-a',
+        backhaulType: 'ethernet',
+        backhaulIface: 'port5',
+        backhaulSpeedMbps: 1000,
+        rxBps: 0,
+        txBps: 0,
+        rxBytes: 0,
+        txBytes: 0,
+        ports: [],
+        clients: [
+          {
+            mac: client.mac,
+            ip: client.ip,
+            connectionType: 'ethernet',
+            portOrRadio: 'Workstation',
+            linkSpeedMbps: 1000,
+            rxBytes: 0,
+            txBytes: 0,
+            rxBps: 500_000,
+            txBps: 100_000,
+          },
+        ],
+      },
+    ],
+  };
+
+  const graph = buildTopologyGraph(baseSnapshot);
+  const satANode = graph.nodes.find((n) => n.id === 'sat:sat-a');
+  const apBNode = graph.nodes.find((n) => n.id === 'sat:ap-b');
+  const pcNode = graph.nodes.find((n) => n.id === `client:${client.ip}`);
+  assert.ok(satANode && apBNode && pcNode);
+  assert.equal(satANode.parentId, 'router');
+  assert.equal(apBNode.parentId, 'sat:sat-a');
+  assert.equal(pcNode.parentId, 'sat:ap-b');
+  assert.ok(apBNode.y > satANode.y);
+  assert.ok(pcNode.y > apBNode.y);
+  assert.ok(graph.edges.some((e) => e.sourceId === 'sat:sat-a' && e.targetId === 'sat:ap-b'));
+
+  // Cycle resilience: force sat-a -> ap-b -> sat-a and ensure buildTopologyGraph terminates cleanly under router
+  baseSnapshot.topology.satellites[0].parentId = 'ap-b';
+  const cyclicGraph = buildTopologyGraph(baseSnapshot);
+  assert.equal(cyclicGraph.nodes.find((n) => n.id === 'sat:sat-a')?.parentId, 'router');
+  assert.equal(cyclicGraph.nodes.find((n) => n.id === 'sat:ap-b')?.parentId, 'router');
+});

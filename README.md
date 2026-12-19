@@ -7,11 +7,12 @@ Lightweight, real-time internet traffic monitor, connection inspector, and mesh 
 ## Features
 
 - **Real-Time Bandwidth & Live Flows**: Smooth download/upload graphs across `5m`, `15m`, `1h`, `3h`, and `6h` windows (3-second live cadence, 6-hour retention) with drag-to-inspect ranges, ISP capacity tracking, and a live device-to-service flow diagram.
+- **Built-In Internet Speed Test**: Measure WAN capacity against Cloudflare edge nodes in **Both**, adaptive **Multi-stream** (`8–16x`), or **Single-stream** (`1x`) modes with kernel TCP RTT ping & jitter, ISP plan delivery tiers, trend history, and optional scheduled runs (`1h` / `6h` / `12h` / `24h`).
 - **Connections & Smart Device Discovery**: Inspect active TCP/UDP/ICMP flows and identify LAN devices via custom aliases, LAN reverse DNS (PTR), advertised services (mDNS/DNS-SD for Google Cast, ADB, AirPlay, HomeKit, Sonos, SMB, SSH, SSDP/UPnP, NetBIOS), DHCP leases, and randomized MAC hints.
-- **Network Map & Mesh Satellites**: Visualize router Ethernet ports, mesh satellites (polled over SSH for Ethernet/Wi-Fi backhaul and connected clients), VLANs/subnets, and per-device throughput.
-- **Alerts & Push Notifications**: Configurable rules for WAN/device bandwidth, connection spikes, new LAN devices, router load/memory, and offline agents with server-side **ntfy** and **Telegram** notifications.
+- **Network Map & Mesh Satellites**: Visualize router Ethernet ports, mesh satellites (SSH-polled for Ethernet/Wi-Fi backhaul negotiation rates and connected clients), VLANs/subnets, color-coded WAN ping (with `<1ms` sub-millisecond readout), and per-link upload/download throughput.
+- **Alerts & Push Notifications**: Configurable rules for WAN/device bandwidth, speed test thresholds (low download/upload, high ping), connection spikes, new LAN devices, router load/memory, and offline agents with server-side **ntfy** and **Telegram** notifications.
 - **Efficient Streaming**: Incremental, compressed WebSocket deltas stream only new data points and active-tab views, automatically throttling hidden browser tabs.
-- **Self-Hosted & Non-Root**: Single `/config` volume, auto-generated shared agent token (`of_...`), and **Auto / Dark / Light** appearance (*Obsidian*, *Catppuccin Mocha*, *Dracula Pro*, *Nord*, *Tokyo Night*, and *Daylight Slate*).
+- **Self-Hosted & Non-Root**: Slim Alpine Docker image with a single `/config` volume, auto-generated shared agent token (`of_...`), and **Auto / Dark / Light** appearance (*Obsidian*, *Catppuccin Mocha*, *Dracula Pro*, *Nord*, *Tokyo Night*, and *Daylight Slate*).
 
 ---
 
@@ -45,9 +46,11 @@ Open `http://<server-ip>:3000` in your browser. To build locally instead of pull
 
 Open the **Agent** tab in the dashboard to copy a pre-configured agent script filled with your server address and shared token (`X-Probe-Token`):
 
-1. **Python 3 WebSocket (`orbi_probe.py`)** — Uses only Python 3 core modules (compatible with Entware `python3-light`, no `pip` dependencies).
+1. **Python 3 WebSocket (`orbi_probe.py`)** — Uses only Python 3 core modules (compatible with Entware `python3-light`, no `pip` dependencies) and supports **automatic OTA updates** with SHA-256 verification and in-place restart when enabled in **Agent** / **Settings**.
 2. **BusyBox Shell (`orbi-probe.sh`)** — Uses `awk` + `curl` with no extra packages.
 3. **Native C (`orbi-wan-probe.c`)** — Minimal-footprint compiled probe (<1.2 MB RSS).
+
+The server automatically detects connected probe versions/hashes and surfaces outdated scripts or pushes updates to `orbi_probe.py` when auto-update is enabled.
 
 Enable Netfilter per-flow byte accounting on the router before running the agent:
 

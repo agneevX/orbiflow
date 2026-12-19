@@ -1,8 +1,11 @@
 import { Client as SshClient, type ConnectConfig } from 'ssh2';
 import type {
+  DiscoveredSatellitePort,
   EthernetPortMetrics,
   SatelliteClientLink,
   SatelliteConfig,
+  SatellitePortConfig,
+  SatellitePortRole,
   SatelliteTelemetry,
 } from '../src/types/telemetry';
 import { parseSatelliteSshOutput } from '../src/lib/topology';
@@ -58,12 +61,16 @@ const STATIC_SATELLITE_PROBE_CMD = [
   '  echo "$n|$st|$sp|$dp|$rx|$tx|$wl|$mac"',
   'done',
   'echo "===SWCONFIG==="',
+  'SWDEV=""',
   'if command -v swconfig >/dev/null 2>&1; then',
-  '  swconfig dev switch0 show 2>/dev/null | grep -E "^Port [0-9]+:|^VLAN [0-9]+:|ports:|link:|RxGoodByte|RxByte|TxByte|TxGoodByte" || true',
+  '  SWDEV=$(swconfig list 2>/dev/null | sed -n "s/.*Found: *\\([^ ]*\\).*/\\1/p" | head -n 1)',
+  '  [ -z "$SWDEV" ] && SWDEV="switch0"',
+  '  swconfig dev "$SWDEV" show 2>/dev/null | grep -E "^Port [0-9]+:|^VLAN [0-9]+:|ports:|link:|RxGoodByte|RxByte|rx_bytes|TxByte|TxGoodByte|tx_bytes" || true',
   'fi',
   'echo "===SWITCH_FDB==="',
   'if command -v swconfig >/dev/null 2>&1; then',
-  '  swconfig dev switch0 get dump_arl 2>/dev/null || true',
+  '  [ -z "$SWDEV" ] && SWDEV="switch0"',
+  '  swconfig dev "$SWDEV" get dump_arl 2>/dev/null || true',
   'fi',
   'if command -v ssdk_sh >/dev/null 2>&1; then',
   '  ssdk_sh fdb entry show 2>/dev/null || true',
@@ -99,6 +106,72 @@ const IFACE_REGEX = /^[a-zA-Z0-9._:-]{0,32}$/;
 const MAX_SSH_OUTPUT_BYTES = 256 * 1024;
 const SSH_TIMEOUT_MS = 6_000;
 
+const PARENT_ID_REGEX = /^[a-zA-Z0-9._:-]{1,64}$/;
+const PORT_ID_REGEX = /^[a-zA-Z0-9._:-]{1,32}$/;
+const VALID_PORT_ROLES = new Set<SatellitePortRole>(['lan', 'backhaul', 'wan']);
+
+export function sanitizeSatellitePortsConfig(raw: unknown): SatellitePortConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: SatellitePortConfig[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    if (!id || !PORT_ID_REGEX.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const label =
+      typeof obj.label === 'string' ? obj.label.trim().slice(0, 32) : undefined;
+    const roleRaw = typeof obj.role === 'string' ? obj.role.trim().toLowerCase() : '';
+    const role: SatellitePortRole | undefined = VALID_PORT_ROLES.has(roleRaw as SatellitePortRole)
+      ? (roleRaw as SatellitePortRole)
+      : undefined;
+    out.push({
+      id,
+      ...(label ? { label } : {}),
+      enabled: obj.enabled !== false,
+      ...(role ? { role } : {}),
+    });
+    if (out.length >= 16) break;
+  }
+  return out;
+}
+
+export function sanitizeSatelliteParentId(raw: unknown, selfId?: string): string {
+  const val = typeof raw === 'string' ? raw.trim() : '';
+  if (!val || val === 'router') return 'router';
+  if (selfId && val === selfId) return 'router';
+  if (!PARENT_ID_REGEX.test(val)) return 'router';
+  return val;
+}
+
+export function hasSatelliteParentCycle(
+  targetId: string,
+  candidateParentId: string,
+  allConfigs: Array<{ id: string; parentId?: string }>
+): boolean {
+  const cleanTarget = targetId.trim();
+  let current = candidateParentId.trim();
+  if (!cleanTarget || !current || current === 'router') return false;
+  if (current === cleanTarget) return true;
+
+  const parentById = new Map<string, string>();
+  for (const cfg of allConfigs) {
+    if (cfg.id && cfg.id !== cleanTarget) {
+      parentById.set(cfg.id, cfg.parentId?.trim() || 'router');
+    }
+  }
+  const visited = new Set<string>([cleanTarget]);
+  while (current && current !== 'router') {
+    if (visited.has(current)) return true;
+    visited.add(current);
+    const next = parentById.get(current);
+    if (!next) break;
+    current = next;
+  }
+  return false;
+}
+
 export function validateSatelliteInput(input: Partial<SatelliteConfig>): {
   ok: boolean;
   error?: string;
@@ -108,12 +181,14 @@ export function validateSatelliteInput(input: Partial<SatelliteConfig>): {
   const username = typeof input.username === 'string' ? input.username.trim() : 'root';
   const port = Number(input.port ?? 22);
   const backhaul = typeof input.backhaulInterface === 'string' ? input.backhaulInterface.trim() : '';
+  const parentId = typeof input.parentId === 'string' ? input.parentId.trim() : '';
+  const selfId = typeof input.id === 'string' ? input.id.trim() : '';
 
   if (!name || name.length > 48) {
-    return { ok: false, error: 'Satellite name is required (max 48 characters).' };
+    return { ok: false, error: 'AP / Satellite name is required (max 48 characters).' };
   }
   if (!host || !HOST_REGEX.test(host) || host.startsWith('-')) {
-    return { ok: false, error: 'Enter a valid satellite IP address or hostname.' };
+    return { ok: false, error: 'Enter a valid IP address or hostname.' };
   }
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return { ok: false, error: 'SSH port must be between 1 and 65535.' };
@@ -123,6 +198,37 @@ export function validateSatelliteInput(input: Partial<SatelliteConfig>): {
   }
   if (backhaul && !IFACE_REGEX.test(backhaul)) {
     return { ok: false, error: 'Backhaul interface name contains invalid characters.' };
+  }
+  if (parentId && parentId !== 'router') {
+    if (!PARENT_ID_REGEX.test(parentId)) {
+      return { ok: false, error: 'Upstream AP identifier contains invalid characters.' };
+    }
+    if (selfId && parentId === selfId) {
+      return { ok: false, error: 'An AP cannot be connected to itself.' };
+    }
+  }
+  if (input.ports !== undefined) {
+    if (!Array.isArray(input.ports)) {
+      return { ok: false, error: 'Ports configuration must be a list.' };
+    }
+    if (input.ports.length > 16) {
+      return { ok: false, error: 'A maximum of 16 ports can be configured per AP.' };
+    }
+    for (const p of input.ports) {
+      if (!p || typeof p !== 'object') {
+        return { ok: false, error: 'Invalid port configuration entry.' };
+      }
+      const pId = typeof p.id === 'string' ? p.id.trim() : '';
+      if (!pId || !PORT_ID_REGEX.test(pId)) {
+        return { ok: false, error: `Invalid port identifier "${pId || '(empty)'}".` };
+      }
+      if (p.label !== undefined && (typeof p.label !== 'string' || p.label.length > 32)) {
+        return { ok: false, error: `Port label for "${pId}" must be 32 characters or fewer.` };
+      }
+      if (p.role !== undefined && !VALID_PORT_ROLES.has(p.role)) {
+        return { ok: false, error: `Invalid port role for "${pId}".` };
+      }
+    }
   }
   return { ok: true };
 }
@@ -257,7 +363,11 @@ export function convertProbeToTelemetry(
   rawOutput: string,
   prev: PreviousCounterState | null,
   now: number
-): { telemetry: SatelliteTelemetry; nextPrev: PreviousCounterState } {
+): {
+  telemetry: SatelliteTelemetry;
+  nextPrev: PreviousCounterState;
+  discoveredPorts: DiscoveredSatellitePort[];
+} {
   const parsed = parseSatelliteSshOutput(rawOutput);
   const dtSec = prev && now > prev.timestamp ? Math.max(0.5, (now - prev.timestamp) / 1000) : 0;
 
@@ -292,34 +402,83 @@ export function convertProbeToTelemetry(
   const gatewayBridgeIface =
     gatewayBridgePortNum !== undefined ? bridgeIfaceByPortNum.get(gatewayBridgePortNum) : undefined;
 
-  // Exclude internal CPU / RGMII / unused QCA8337 switch ports:
+  // Exclude internal CPU / RGMII / unused QCA8337 switch ports by default:
   // On 7-port Orbi switches (ports 0..6), port 0 and ports 5/6 are internal CPU/GMAC/unused ports
   // while ports 1..4 are the 4 physical RJ45 LAN ports on the satellite.
+  // When the user supplies an explicit ports config (e.g. OpenWrt AP with 3 physical ports among 6 swconfig ports),
+  // we honor their exact port allowlist, labels, and roles without dropping port0 / port>=5 or capping at 4.
   const cpuPortNums = new Set<number>(parsed.cpuPortNums || []);
   const vlanMemberSet = new Set<number>(parsed.vlanMemberPortNums || []);
   const hasCoreRj45Range = parsed.switchPorts.some((sp) => sp.portNum >= 1 && sp.portNum <= 4);
+  const switchPortByNum = new Map(parsed.switchPorts.map((sp) => [sp.portNum, sp]));
+  const switchPortById = new Map(parsed.switchPorts.map((sp) => [`port${sp.portNum}`, sp]));
 
-  const rawPhysicalSwitchPorts = parsed.switchPorts.filter((sp) => {
-    if (sp.isCpuPort || cpuPortNums.has(sp.portNum)) return false;
-    if (sp.portNum === 0 && parsed.switchPorts.length > 1) return false;
-    if (vlanMemberSet.size > 0 && !vlanMemberSet.has(sp.portNum)) return false;
-    if (hasCoreRj45Range && sp.portNum >= 5 && parsed.switchPorts.length >= 5) return false;
-    return true;
-  });
+  // Expose ALL raw discovered ports/interfaces so the UI can let users pick exact physical ports
+  const discoveredPorts: DiscoveredSatellitePort[] =
+    parsed.switchPorts.length > 0
+      ? [...parsed.switchPorts]
+          .sort((a, b) => a.portNum - b.portNum)
+          .map((sp) => ({
+            id: `port${sp.portNum}`,
+            source: 'switch' as const,
+            linkUp: sp.linkUp,
+            speedMbps: sp.speedMbps,
+            duplex: sp.duplex,
+            isCpuPort: Boolean(sp.isCpuPort || cpuPortNums.has(sp.portNum)),
+            inDefaultVlan: vlanMemberSet.size > 0 ? vlanMemberSet.has(sp.portNum) : undefined,
+            rxBytes: sp.rxBytes,
+            txBytes: sp.txBytes,
+          }))
+      : parsed.interfaces
+          .filter(
+            (iface) =>
+              !iface.isWireless &&
+              !iface.name.includes('.') &&
+              !iface.name.includes('@') &&
+              /^(eth|en|lan|wan)\d*$/i.test(iface.name)
+          )
+          .map((iface) => ({
+            id: iface.name,
+            source: 'iface' as const,
+            linkUp: iface.operstate === 'up' || iface.speedMbps > 0,
+            speedMbps: iface.speedMbps,
+            duplex: iface.duplex,
+            rxBytes: iface.rxBytes,
+            txBytes: iface.txBytes,
+          }));
 
-  // Satellites have 4 physical LAN RJ45 ports
-  const physicalSwitchPorts = rawPhysicalSwitchPorts
-    .sort((a, b) => a.portNum - b.portNum)
-    .slice(0, 4);
+  const configuredPorts = sanitizeSatellitePortsConfig(cfg.ports);
+  const hasExplicitPorts = configuredPorts.length > 0;
+  const enabledConfiguredPorts = configuredPorts.filter((p) => p.enabled !== false);
+  const configuredBackhaulEntry = enabledConfiguredPorts.find((p) => p.role === 'backhaul');
+
+  const rawPhysicalSwitchPorts = hasExplicitPorts
+    ? enabledConfiguredPorts
+        .map((p) => switchPortById.get(p.id))
+        .filter((sp): sp is NonNullable<typeof sp> => Boolean(sp))
+    : parsed.switchPorts.filter((sp) => {
+        if (sp.isCpuPort || cpuPortNums.has(sp.portNum)) return false;
+        if (sp.portNum === 0 && parsed.switchPorts.length > 1) return false;
+        if (vlanMemberSet.size > 0 && !vlanMemberSet.has(sp.portNum)) return false;
+        if (hasCoreRj45Range && sp.portNum >= 5 && parsed.switchPorts.length >= 5) return false;
+        return true;
+      });
+
+  // Auto-detect caps Orbi satellites at 4 physical RJ45 ports; explicit configs keep user order & count
+  const physicalSwitchPorts = hasExplicitPorts
+    ? rawPhysicalSwitchPorts
+    : rawPhysicalSwitchPorts.sort((a, b) => a.portNum - b.portNum).slice(0, 4);
   const physicalPortNumSet = new Set(physicalSwitchPorts.map((sp) => sp.portNum));
 
   const gatewaySwitchPortNum = gatewayMac
     ? parsed.switchFdb.find(
         (e) =>
           e.mac === gatewayMac &&
-          e.portNum !== 0 &&
-          !cpuPortNums.has(e.portNum) &&
-          (physicalPortNumSet.size === 0 || physicalPortNumSet.has(e.portNum))
+          (hasExplicitPorts
+            ? physicalPortNumSet.has(e.portNum)
+            : e.portNum !== 0 &&
+              !cpuPortNums.has(e.portNum) &&
+              (physicalPortNumSet.size === 0 || physicalPortNumSet.has(e.portNum)))
       )?.portNum
     : undefined;
 
@@ -338,7 +497,7 @@ export function convertProbeToTelemetry(
 
   // 2. Determine TRUE backhaul type (Ethernet vs Wi-Fi) & backhaul interface
   //    Priority:
-  //    (a) Explicit user backhaulInterface override
+  //    (a) Explicit user backhaulInterface override (or port configured with role: 'backhaul')
   //    (b) Bridge port leading to the gateway/router MAC (ground truth on L2 bridged Orbi/OpenWrt)
   //    (c) Associated Managed/STA wireless backhaul interface when no Ethernet uplink is found
   //    (d) Fallback to active Ethernet switch port / interface
@@ -350,10 +509,12 @@ export function convertProbeToTelemetry(
   let uplinkSwitchPortNum: number | undefined;
   let backhaulBridgePortNum: number | undefined = gatewayBridgePortNum;
 
-  const explicitName = cfg.backhaulInterface?.trim() || '';
+  const explicitName =
+    cfg.backhaulInterface?.trim() || configuredBackhaulEntry?.id || '';
   const explicitIface = explicitName ? ifaceByName.get(explicitName) : undefined;
   const explicitSwitchPort = explicitName
-    ? physicalSwitchPorts.find((sp) => `port${sp.portNum}` === explicitName)
+    ? physicalSwitchPorts.find((sp) => `port${sp.portNum}` === explicitName) ||
+      switchPortById.get(explicitName)
     : undefined;
 
   const resolveWifiBackhaulSpeed = (ifaceName: string): number => {
@@ -556,11 +717,59 @@ export function convertProbeToTelemetry(
     }
   }
 
-  // 3. Build accurate physical Ethernet port metrics (avoid duplicating CPU trunk eth0 when switchPorts exist!)
+  // 3. Build accurate physical Ethernet port metrics
+  //    - When user supplies explicit ports config: strictly emit ONLY enabled configured ports in user order,
+  //      preserving custom labels, roles, and switch ports beyond 1..4 (e.g. port0, port5).
+  //    - Otherwise: use Orbi/auto-detect behavior (avoid duplicating CPU trunk eth0 when switchPorts exist!).
   const nextPortBytes = new Map<string, { rx: number; tx: number }>();
   const ports: EthernetPortMetrics[] = [];
 
-  if (physicalSwitchPorts.length > 0) {
+  if (hasExplicitPorts) {
+    enabledConfiguredPorts.forEach((pCfg, idx) => {
+      const id = pCfg.id;
+      const sp = switchPortById.get(id);
+      const iface = ifaceByName.get(id);
+      const portNumMatch = /^port(\d+)$/i.exec(id);
+      const portNum = portNumMatch ? parseInt(portNumMatch[1], 10) : undefined;
+      const rxBytes = sp ? sp.rxBytes : iface ? iface.rxBytes : 0;
+      const txBytes = sp ? sp.txBytes : iface ? iface.txBytes : 0;
+      const linkUp = sp
+        ? sp.linkUp
+        : iface
+          ? iface.operstate === 'up' || iface.speedMbps > 0
+          : false;
+      const speedMbps = sp ? sp.speedMbps : iface ? iface.speedMbps : 0;
+      const duplex = sp ? sp.duplex : iface ? iface.duplex : 'unknown';
+
+      const prevCounters = prev?.portBytes.get(id);
+      const rxBps = computeCounterDeltaBps(rxBytes, prevCounters?.rx, dtSec);
+      const txBps = computeCounterDeltaBps(txBytes, prevCounters?.tx, dtSec);
+      nextPortBytes.set(id, { rx: rxBytes, tx: txBytes });
+
+      const detectedBackhaul =
+        backhaulType === 'ethernet' &&
+        ((portNum !== undefined && uplinkSwitchPortNum === portNum) || backhaulIface === id);
+      const role: SatellitePortRole = pCfg.role || (detectedBackhaul ? 'backhaul' : 'lan');
+      const baseLabel = pCfg.label?.trim() || (sp ? `LAN ${idx + 1}` : id);
+      const label =
+        role === 'backhaul' && !pCfg.label?.trim() && !/backhaul|uplink/i.test(baseLabel)
+          ? `${baseLabel} (Backhaul)`
+          : baseLabel;
+
+      ports.push({
+        id,
+        label,
+        role,
+        linkUp,
+        speedMbps,
+        duplex,
+        rxBytes,
+        txBytes,
+        rxBps,
+        txBps,
+      });
+    });
+  } else if (physicalSwitchPorts.length > 0) {
     physicalSwitchPorts.forEach((sp, idx) => {
       const id = `port${sp.portNum}`;
       const lanNum = idx + 1;
@@ -615,6 +824,7 @@ export function convertProbeToTelemetry(
       });
     }
   }
+  void switchPortByNum;
 
   // If backhaul is Wi-Fi, include the Wi-Fi backhaul link row in ports only if we want, OR keep ports strictly Ethernet
   // (TrafficMapView displays backhaul speed & type in its own dedicated card; ports table is "Ethernet Port Negotiation")
@@ -644,12 +854,13 @@ export function convertProbeToTelemetry(
   const confirmedWiredMacs = new Set<string>();
   if (parsed.switchFdb.length > 0) {
     for (const entry of parsed.switchFdb) {
-      if (entry.portNum === 0 || cpuPortNums.has(entry.portNum)) continue;
+      if (!hasExplicitPorts && (entry.portNum === 0 || cpuPortNums.has(entry.portNum))) continue;
       if (backhaulType === 'ethernet' && entry.portNum === uplinkSwitchPortNum) continue;
       const mac = normalizeMac(entry.mac);
       if (isExcludedInfrastructureMac(mac)) continue;
       const matchingPort = ports.find((p) => p.id === `port${entry.portNum}`);
       if (!matchingPort) continue;
+      if (matchingPort.role === 'backhaul' || matchingPort.role === 'wan') continue;
       confirmedWiredMacs.add(mac);
       clientsByMac.set(mac, {
         mac,
@@ -773,6 +984,8 @@ export function convertProbeToTelemetry(
       source: 'ssh',
       lastSeen: now,
       uptimeSec: parsed.uptimeSec,
+      parentId: sanitizeSatelliteParentId(cfg.parentId, cfg.id),
+      portsConfigured: hasExplicitPorts,
       backhaulType,
       backhaulIface,
       backhaulSpeedMbps,
@@ -794,6 +1007,7 @@ export function convertProbeToTelemetry(
       clientBytes: nextClientBytes,
       recentClients: nextRecentClients,
     },
+    discoveredPorts,
   };
 }
 
@@ -830,8 +1044,11 @@ export class SatelliteSshPoller {
 
   public upsertSatellite(cfg: SatelliteConfig): void {
     const existing = this.configs.get(cfg.id);
+    const cleanPorts = sanitizeSatellitePortsConfig(cfg.ports);
     const merged: SatelliteConfig = {
       ...cfg,
+      parentId: sanitizeSatelliteParentId(cfg.parentId, cfg.id),
+      ports: cleanPorts.length > 0 ? cleanPorts : undefined,
       password: cfg.password || existing?.password || '',
       privateKey: cfg.privateKey || existing?.privateKey || '',
       pollIntervalSec: Math.max(3, Math.min(60, Number(cfg.pollIntervalSec) || 5)),
@@ -858,6 +1075,8 @@ export class SatelliteSshPoller {
         lastSeen: 0,
         lastError: merged.enabled ? 'Connecting over SSH...' : 'Polling paused',
         uptimeSec: 0,
+        parentId: merged.parentId || 'router',
+        portsConfigured: Boolean(merged.ports && merged.ports.length > 0),
         backhaulType: 'ethernet',
         backhaulIface: merged.backhaulInterface || 'eth0',
         backhaulSpeedMbps: 0,
@@ -880,6 +1099,16 @@ export class SatelliteSshPoller {
   public removeSatellite(id: string): void {
     this.stopSession(id);
     this.configs.delete(id);
+    for (const [childId, cfg] of this.configs.entries()) {
+      if (cfg.parentId === id) {
+        this.configs.set(childId, { ...cfg, parentId: 'router' });
+        const session = this.sessions.get(childId);
+        if (session) {
+          session.config = { ...session.config, parentId: 'router' };
+          session.telemetry = { ...session.telemetry, parentId: 'router' };
+        }
+      }
+    }
     this.emitUpdate();
   }
 
@@ -993,16 +1222,23 @@ export class SatelliteSshPoller {
     }
   }
 
-  public async testConnection(
-    cfg: SatelliteConfig
-  ): Promise<{ ok: boolean; error?: string; summary?: string; telemetry?: SatelliteTelemetry }> {
+  public async testConnection(cfg: SatelliteConfig): Promise<{
+    ok: boolean;
+    error?: string;
+    summary?: string;
+    telemetry?: SatelliteTelemetry;
+    discoveredPorts?: DiscoveredSatellitePort[];
+  }> {
     const validation = validateSatelliteInput(cfg);
     if (!validation.ok) {
       return { ok: false, error: validation.error };
     }
     const existing = this.configs.get(cfg.id);
+    const cleanPorts = sanitizeSatellitePortsConfig(cfg.ports);
     const effective: SatelliteConfig = {
       ...cfg,
+      parentId: sanitizeSatelliteParentId(cfg.parentId, cfg.id),
+      ports: cleanPorts.length > 0 ? cleanPorts : undefined,
       password: cfg.password || existing?.password || '',
       privateKey: cfg.privateKey || existing?.privateKey || '',
     };
@@ -1016,16 +1252,26 @@ export class SatelliteSshPoller {
           .connect(buildSshConnectConfig(effective));
       });
       const output = await execOnClient(client, STATIC_SATELLITE_PROBE_CMD);
-      const { telemetry } = convertProbeToTelemetry(effective, output, null, Date.now());
+      const { telemetry, discoveredPorts } = convertProbeToTelemetry(
+        effective,
+        output,
+        null,
+        Date.now()
+      );
       client.end();
       const backhaulDesc =
         telemetry.backhaulSpeedMbps > 0
           ? `${telemetry.backhaulType === 'wifi' ? 'Wi-Fi' : 'Ethernet'} (${telemetry.backhaulIface}, ${telemetry.backhaulSpeedMbps} Mbps)`
           : `${telemetry.backhaulType === 'wifi' ? 'Wi-Fi' : 'Ethernet'} (${telemetry.backhaulIface})`;
+      const portHint =
+        discoveredPorts.length !== telemetry.ports.length
+          ? `${telemetry.ports.length} shown / ${discoveredPorts.length} detected`
+          : `${discoveredPorts.length} port(s) detected`;
       return {
         ok: true,
-        summary: `Connected to ${telemetry.model || effective.host} · ${telemetry.ports.length} port(s) · Backhaul ${backhaulDesc}`,
+        summary: `Connected to ${telemetry.model || effective.host} · ${portHint} · Backhaul ${backhaulDesc}`,
         telemetry,
+        discoveredPorts,
       };
     } catch (err) {
       try {

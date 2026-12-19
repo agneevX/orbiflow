@@ -767,7 +767,13 @@ export default function App() {
 
   const handleTestSatellite = async (
     payload: SatelliteSavePayload
-  ): Promise<{ ok: boolean; error?: string; summary?: string }> => {
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    summary?: string;
+    discoveredPorts?: import('./types/telemetry').DiscoveredSatellitePort[];
+    telemetry?: import('./types/telemetry').SatelliteTelemetry;
+  }> => {
     const res = await fetch('/api/satellites/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

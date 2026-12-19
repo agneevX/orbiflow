@@ -517,9 +517,20 @@ export class TrafficMonitorEngine {
   private normalizePhysicalPorts(
     ports: EthernetPortMetrics[],
     mode: 'router' | 'satellite',
-    wanIface?: string
+    wanIface?: string,
+    preserveConfigured = false
   ): EthernetPortMetrics[] {
     if (!Array.isArray(ports) || ports.length === 0) return [];
+    if (preserveConfigured && mode === 'satellite') {
+      return ports
+        .filter((p) => Boolean(String(p.id || '').trim()))
+        .map((p) => ({
+          ...p,
+          role: p.role === 'wan' || p.role === 'backhaul' || p.role === 'lan' ? p.role : 'lan',
+          label: p.label || p.id,
+        }));
+    }
+
     const cleaned = ports.filter((p) => {
       const id = String(p.id || '').trim();
       if (!id) return false;
@@ -577,13 +588,23 @@ export class TrafficMonitorEngine {
     for (const sat of this.probeSatellites) {
       mergedById.set(sat.id, {
         ...sat,
-        ports: this.normalizePhysicalPorts(sat.ports, 'satellite'),
+        ports: this.normalizePhysicalPorts(
+          sat.ports,
+          'satellite',
+          undefined,
+          Boolean(sat.portsConfigured)
+        ),
       });
     }
     for (const sat of this.sshSatellites) {
       mergedById.set(sat.id, {
         ...sat,
-        ports: this.normalizePhysicalPorts(sat.ports, 'satellite'),
+        ports: this.normalizePhysicalPorts(
+          sat.ports,
+          'satellite',
+          undefined,
+          Boolean(sat.portsConfigured)
+        ),
       });
     }
 

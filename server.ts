@@ -21,7 +21,13 @@ import {
   clampServiceDiscoveryIntervalSec,
 } from './server/serviceDiscovery';
 import { NotificationDispatcher } from './server/notifications';
-import { SatelliteSshPoller, validateSatelliteInput } from './server/satellitePoller';
+import {
+  SatelliteSshPoller,
+  hasSatelliteParentCycle,
+  sanitizeSatelliteParentId,
+  sanitizeSatellitePortsConfig,
+  validateSatelliteInput,
+} from './server/satellitePoller';
 import { deployAndRestartRouterAgent } from './server/routerDeployer';
 import {
   runCloudflareSpeedTest,
@@ -1707,6 +1713,12 @@ async function startServer() {
       typeof body.id === 'string' && body.id.trim()
         ? body.id.trim().slice(0, 48)
         : `sat-${Date.now().toString(36)}`;
+    const parentId = sanitizeSatelliteParentId(body.parentId, id);
+    if (hasSatelliteParentCycle(id, parentId, satellitePoller.getConfigs())) {
+      res.status(400).json({ error: 'Upstream AP selection creates a circular link.' });
+      return;
+    }
+    const ports = sanitizeSatellitePortsConfig(body.ports);
 
     const nextCfg: SatelliteConfig = {
       id,
@@ -1719,6 +1731,8 @@ async function startServer() {
       privateKey: typeof body.privateKey === 'string' ? body.privateKey : undefined,
       backhaulInterface:
         typeof body.backhaulInterface === 'string' ? body.backhaulInterface.trim() : '',
+      parentId,
+      ...(ports.length > 0 ? { ports } : {}),
       pollIntervalSec: Math.max(3, Math.min(60, Number(body.pollIntervalSec) || 5)),
       enabled: body.enabled !== false,
     };
@@ -1749,9 +1763,11 @@ async function startServer() {
 
   app.post('/api/satellites/test', async (req, res) => {
     const body = req.body || {};
+    const id = typeof body.id === 'string' ? body.id.trim() : 'test';
+    const ports = sanitizeSatellitePortsConfig(body.ports);
     const cfg: SatelliteConfig = {
-      id: typeof body.id === 'string' ? body.id.trim() : 'test',
-      name: String(body.name || 'Satellite').trim(),
+      id,
+      name: String(body.name || 'Access Point').trim(),
       host: String(body.host || '').trim(),
       port: Number(body.port) || 22,
       username: String(body.username || 'root').trim(),
@@ -1760,6 +1776,8 @@ async function startServer() {
       privateKey: typeof body.privateKey === 'string' ? body.privateKey : undefined,
       backhaulInterface:
         typeof body.backhaulInterface === 'string' ? body.backhaulInterface.trim() : '',
+      parentId: sanitizeSatelliteParentId(body.parentId, id),
+      ...(ports.length > 0 ? { ports } : {}),
       pollIntervalSec: 5,
       enabled: true,
     };

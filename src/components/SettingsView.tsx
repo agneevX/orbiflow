@@ -37,7 +37,11 @@ import {
 } from '../lib/tablePreferences';
 import { sanitizeVlanConfigs, validateVlanCidr } from '../lib/vlanUtils';
 import { TechTerm } from './TechTerm';
-import { SatelliteManager, type SatelliteSavePayload } from './SatelliteManager';
+import {
+  SatelliteManager,
+  type SatelliteSavePayload,
+  type SatelliteTestResponse,
+} from './SatelliteManager';
 
 type SettingsSectionId = 'general' | 'dns' | 'network' | 'system';
 
@@ -64,9 +68,7 @@ interface SettingsViewProps {
   onSaveSettings: (cfg: Partial<ServerConfig>) => Promise<void>;
   onSaveSatellite: (payload: SatelliteSavePayload) => Promise<{ ok: boolean; error?: string }>;
   onDeleteSatellite: (id: string) => Promise<void>;
-  onTestSatellite: (
-    payload: SatelliteSavePayload
-  ) => Promise<{ ok: boolean; error?: string; summary?: string }>;
+  onTestSatellite: (payload: SatelliteSavePayload) => Promise<SatelliteTestResponse>;
 }
 
 const SETTINGS_SECTIONS: Array<{
@@ -90,7 +92,7 @@ const SETTINGS_SECTIONS: Array<{
   {
     id: 'network',
     label: 'Network & Mesh',
-    subtitle: 'VLAN subnets and Orbi SSH satellites',
+    subtitle: 'VLAN subnets, satellites, and OpenWrt APs',
     icon: Network,
   },
   {
@@ -1540,9 +1542,9 @@ export function SettingsView({
               </form>
             </div>
 
-            {/* Orbi Satellites (Stateless SSH) */}
+            {/* Satellites & Access Points (Stateless SSH) */}
             <div className="px-5 sm:px-6 py-5 space-y-3">
-              <h3 className="text-sm font-medium">Orbi Satellites (Stateless SSH)</h3>
+              <h3 className="text-sm font-medium">Satellites & Access Points (Stateless SSH)</h3>
               <SatelliteManager
                 configs={satelliteConfigs}
                 satellites={satellites}

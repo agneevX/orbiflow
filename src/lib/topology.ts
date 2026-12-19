@@ -138,6 +138,10 @@ export function toPublicSatelliteConfig(cfg: SatelliteConfig): PublicSatelliteCo
     hasPassword: Boolean(cfg.password && cfg.password.length > 0),
     hasPrivateKey: Boolean(cfg.privateKey && cfg.privateKey.length > 0),
     backhaulInterface: cfg.backhaulInterface || '',
+    parentId: cfg.parentId?.trim() || 'router',
+    ...(cfg.ports && cfg.ports.length > 0
+      ? { ports: cfg.ports.map((p) => ({ ...p })) }
+      : {}),
     pollIntervalSec: cfg.pollIntervalSec,
     enabled: cfg.enabled,
   };
@@ -1221,94 +1225,152 @@ export function buildTopologyGraph(
   const internetId = 'internet';
   const routerId = 'router';
 
-  // Determine Row 2 items (Satellites + Direct Router Clients)
-  type Row2Item =
-    | {
-        kind: 'satellite';
-        sat: SatelliteTelemetry;
-        children: Array<{ host: HostSummary; link?: SatelliteClientLink }>;
-        totalChildrenCount: number;
-      }
-    | {
-        kind: 'client';
-        entry: { host: HostSummary; link?: SatelliteClientLink };
-      };
+  // Resolve each satellite's effective parent AP ('router' or another satellite ID), cycle-safe
+  const satById = new Map(satellites.map((s) => [s.id, s]));
+  const effectiveParentId = (sat: SatelliteTelemetry): string => {
+    const raw = sat.parentId?.trim() || 'router';
+    if (!raw || raw === 'router' || raw === sat.id || !satById.has(raw)) return 'router';
+    const visited = new Set<string>([sat.id]);
+    let cur = raw;
+    while (cur && cur !== 'router' && satById.has(cur)) {
+      if (visited.has(cur)) return 'router';
+      visited.add(cur);
+      const next = satById.get(cur)?.parentId?.trim() || 'router';
+      if (next === 'router') return raw;
+      cur = next;
+    }
+    return raw;
+  };
 
-  const row2Items: Row2Item[] = [];
+  const satParentMap = new Map<string, string>();
+  const childSatellitesByParent = new Map<string, SatelliteTelemetry[]>();
   for (const sat of satellites) {
-    const allChildren = satHostsMap.get(sat.id) || [];
-    const visibleChildren = allChildren.filter(filterHostEntry);
+    const pid = effectiveParentId(sat);
+    satParentMap.set(sat.id, pid);
+    const list = childSatellitesByParent.get(pid) || [];
+    list.push(sat);
+    childSatellitesByParent.set(pid, list);
+  }
+
+  // Recursive layout tree so chained APs (Router -> Sat A -> OpenWrt AP B -> Client) render cleanly
+  interface SatTreeItem {
+    sat: SatelliteTelemetry;
+    visibleClients: Array<{ host: HostSummary; link?: SatelliteClientLink }>;
+    childSats: SatTreeItem[];
+    totalChildrenCount: number;
+    x: number;
+    depth: number;
+    clientXs: number[];
+  }
+
+  const buildSatTree = (sat: SatelliteTelemetry, depth: number): SatTreeItem | null => {
+    const allClients = satHostsMap.get(sat.id) || [];
+    const visibleClients = allClients.filter(filterHostEntry);
+    const subSats = (childSatellitesByParent.get(sat.id) || [])
+      .map((child) => buildSatTree(child, depth + 1))
+      .filter((t): t is SatTreeItem => t !== null);
     if (
       !search ||
       matchesSearch(sat.name, sat.host, undefined, sat.model) ||
-      visibleChildren.length > 0
+      visibleClients.length > 0 ||
+      subSats.length > 0
     ) {
-      row2Items.push({
-        kind: 'satellite',
+      return {
         sat,
-        children: visibleChildren,
-        totalChildrenCount: allChildren.length,
-      });
+        visibleClients,
+        childSats: subSats,
+        totalChildrenCount: allClients.length + subSats.length,
+        x: 0,
+        depth,
+        clientXs: [],
+      };
     }
-  }
+    return null;
+  };
 
+  type RootChildItem =
+    | { kind: 'satellite'; tree: SatTreeItem }
+    | { kind: 'client'; entry: { host: HostSummary; link?: SatelliteClientLink } };
+
+  const rootChildItems: RootChildItem[] = [];
+  for (const sat of childSatellitesByParent.get('router') || []) {
+    const tree = buildSatTree(sat, 2);
+    if (tree) rootChildItems.push({ kind: 'satellite', tree });
+  }
   for (const entry of routerDirectClients) {
     if (filterHostEntry(entry)) {
-      row2Items.push({ kind: 'client', entry });
+      rootChildItems.push({ kind: 'client', entry });
     }
   }
 
   const routerCollapsed = collapsedIds.has(routerId);
-  const visibleRow2 = routerCollapsed ? [] : row2Items;
+  const visibleRootChildren = routerCollapsed ? [] : rootChildItems;
 
-  // Layout X positions left-to-right across leaves so vertical branches never collide
+  // Assign X coordinates bottom-up across leaves so vertical branches never collide
   let cursorX = LEFT_PAD;
-  const row2Placed: Array<{
-    item: Row2Item;
-    x: number;
-    childXs: number[];
-  }> = [];
+  let maxRowDepth = 1;
 
-  for (const item of visibleRow2) {
+  const layoutSatTree = (tree: SatTreeItem): number => {
+    maxRowDepth = Math.max(maxRowDepth, tree.depth);
+    const satCollapsed = collapsedIds.has(`sat:${tree.sat.id}`);
+    if (satCollapsed || (tree.childSats.length === 0 && tree.visibleClients.length === 0)) {
+      tree.x = cursorX;
+      cursorX += LEAF_SPACING_X;
+      return tree.x;
+    }
+    const childXs: number[] = [];
+    for (const sub of tree.childSats) {
+      childXs.push(layoutSatTree(sub));
+    }
+    for (let i = 0; i < tree.visibleClients.length; i++) {
+      maxRowDepth = Math.max(maxRowDepth, tree.depth + 1);
+      tree.clientXs.push(cursorX);
+      childXs.push(cursorX);
+      cursorX += LEAF_SPACING_X;
+    }
+    tree.x = Math.round((childXs[0] + childXs[childXs.length - 1]) / 2);
+    return tree.x;
+  };
+
+  const rootPlaced: Array<{ item: RootChildItem; x: number }> = [];
+  for (const item of visibleRootChildren) {
+    maxRowDepth = Math.max(maxRowDepth, 2);
     if (item.kind === 'satellite') {
-      const satCollapsed = collapsedIds.has(`sat:${item.sat.id}`);
-      if (!satCollapsed && item.children.length > 0) {
-        const childXs: number[] = [];
-        for (let i = 0; i < item.children.length; i++) {
-          childXs.push(cursorX);
-          cursorX += LEAF_SPACING_X;
-        }
-        const midX = Math.round((childXs[0] + childXs[childXs.length - 1]) / 2);
-        row2Placed.push({ item, x: midX, childXs });
-      } else {
-        row2Placed.push({ item, x: cursorX, childXs: [] });
-        cursorX += LEAF_SPACING_X;
-      }
+      const x = layoutSatTree(item.tree);
+      rootPlaced.push({ item, x });
     } else {
-      row2Placed.push({ item, x: cursorX, childXs: [] });
+      rootPlaced.push({ item, x: cursorX });
       cursorX += LEAF_SPACING_X;
     }
   }
 
   const rawContentWidth =
-    row2Placed.length > 0 ? cursorX - LEAF_SPACING_X + LEFT_PAD + RIGHT_PAD : 820;
+    rootPlaced.length > 0 ? cursorX - LEAF_SPACING_X + LEFT_PAD + RIGHT_PAD : 820;
   const totalWidth = Math.max(820, rawContentWidth);
-  // Center the tree horizontally if narrower than minimum viewport width
   const shiftX =
-    row2Placed.length > 0 && rawContentWidth < totalWidth
+    rootPlaced.length > 0 && rawContentWidth < totalWidth
       ? Math.round((totalWidth - rawContentWidth) / 2)
       : 0;
-  for (const placed of row2Placed) {
-    placed.x += shiftX;
-    for (let i = 0; i < placed.childXs.length; i++) {
-      placed.childXs[i] += shiftX;
+
+  const shiftSatTree = (tree: SatTreeItem, dx: number) => {
+    tree.x += dx;
+    for (let i = 0; i < tree.clientXs.length; i++) tree.clientXs[i] += dx;
+    for (const sub of tree.childSats) shiftSatTree(sub, dx);
+  };
+  if (shiftX !== 0) {
+    for (const placed of rootPlaced) {
+      placed.x += shiftX;
+      if (placed.item.kind === 'satellite') shiftSatTree(placed.item.tree, shiftX);
     }
   }
 
   const rootX =
-    row2Placed.length > 0
-      ? Math.round((row2Placed[0].x + row2Placed[row2Placed.length - 1].x) / 2)
+    rootPlaced.length > 0
+      ? Math.round((rootPlaced[0].x + rootPlaced[rootPlaced.length - 1].x) / 2)
       : Math.round(totalWidth / 2);
+
+  const rowYForDepth = (depth: number): number =>
+    depth < ROW_Y.length ? ROW_Y[depth] : ROW_Y[ROW_Y.length - 1] + (depth - (ROW_Y.length - 1)) * 176;
 
   const wanDetails = topology.wan;
   const wanSpeed = wanDetails?.linkSpeedMbps || topology.routerWanSpeedMbps || 1000;
@@ -1361,7 +1423,7 @@ export function buildTopologyGraph(
     linkSpeedMbps: wanSpeed,
     linkSpeedLabel: formatLinkSpeed(wanSpeed, 'ethernet', snapshot.probe.connected),
     portLabel: snapshot.probe.iface || 'eth0',
-    childCount: row2Items.length,
+    childCount: rootChildItems.length,
     collapsed: routerCollapsed,
     ports: topology.routerPorts,
   });
@@ -1384,17 +1446,15 @@ export function buildTopologyGraph(
   });
 
   const routerJunctionY = ROW_Y[1] + 76;
-  if (row2Items.length > 0) {
+  if (rootChildItems.length > 0) {
     junctions.push({
       parentId: routerId,
       x: rootX,
       y: routerJunctionY,
       collapsed: routerCollapsed,
-      hiddenCount: row2Items.length,
+      hiddenCount: rootChildItems.length,
     });
   }
-
-  let hasRow3 = false;
 
   const resolveClientDisplay = (host: HostSummary, link?: SatelliteClientLink) => {
     const connType: 'ethernet' | 'wifi' | 'unknown' =
@@ -1429,139 +1489,156 @@ export function buildTopologyGraph(
     return { connType, wifiRxMbps, wifiTxMbps, wifiSignalDbm, wifiBand, speedMbps, speedLabel, portLabel };
   };
 
-  for (const placed of row2Placed) {
-    if (placed.item.kind === 'satellite') {
-      const sat = placed.item.sat;
-      const satNodeId = `sat:${sat.id}`;
-      const satCollapsed = collapsedIds.has(satNodeId);
+  const emitSatTree = (
+    tree: SatTreeItem,
+    parentNodeId: string,
+    parentX: number,
+    parentJunctionY: number
+  ) => {
+    const { sat } = tree;
+    const satNodeId = `sat:${sat.id}`;
+    const satCollapsed = collapsedIds.has(satNodeId);
+    const satY = rowYForDepth(tree.depth);
+    const satJunctionY = satY + 84;
+    const visibleChildCount = tree.childSats.length + tree.visibleClients.length;
 
-      const childRxSum = placed.item.children.reduce((acc, c) => acc + c.host.rxBps, 0);
-      const childTxSum = placed.item.children.reduce((acc, c) => acc + c.host.txBps, 0);
-      const satRx = sat.rxBps > 0 ? sat.rxBps : childRxSum;
-      const satTx = sat.txBps > 0 ? sat.txBps : childTxSum;
-      const satActive = hasTangibleTraffic(satRx, satTx);
-      const backhaulLabel = formatLinkSpeed(
-        sat.backhaulSpeedMbps,
-        sat.backhaulType,
-        sat.connected
-      );
+    const childRxSum = tree.visibleClients.reduce((acc, c) => acc + c.host.rxBps, 0);
+    const childTxSum = tree.visibleClients.reduce((acc, c) => acc + c.host.txBps, 0);
+    const satRx = sat.rxBps > 0 ? sat.rxBps : childRxSum;
+    const satTx = sat.txBps > 0 ? sat.txBps : childTxSum;
+    const satActive = hasTangibleTraffic(satRx, satTx);
+    const backhaulLabel = formatLinkSpeed(
+      sat.backhaulSpeedMbps,
+      sat.backhaulType,
+      sat.connected
+    );
 
-      nodes.push({
-        id: satNodeId,
-        kind: 'satellite',
-        icon: 'satellite',
-        label: sat.name,
-        sublabel: `${sat.host} · ${backhaulLabel}`,
-        ip: sat.host,
-        parentId: routerId,
-        column: 2,
-        x: placed.x,
-        y: ROW_Y[2],
-        rxBps: satRx,
-        txBps: satTx,
-        active: satActive,
-        connected: sat.connected,
-        connectionType: sat.backhaulType,
-        linkSpeedMbps: sat.backhaulSpeedMbps,
-        linkSpeedLabel: backhaulLabel,
-        portLabel: sat.backhaulIface,
-        childCount: placed.item.children.length,
+    nodes.push({
+      id: satNodeId,
+      kind: 'satellite',
+      icon: 'satellite',
+      label: sat.name,
+      sublabel: `${sat.host} · ${backhaulLabel}`,
+      ip: sat.host,
+      parentId: parentNodeId,
+      column: tree.depth,
+      x: tree.x,
+      y: satY,
+      rxBps: satRx,
+      txBps: satTx,
+      active: satActive,
+      connected: sat.connected,
+      connectionType: sat.backhaulType,
+      linkSpeedMbps: sat.backhaulSpeedMbps,
+      linkSpeedLabel: backhaulLabel,
+      portLabel: sat.backhaulIface,
+      childCount: visibleChildCount,
+      collapsed: satCollapsed,
+      ports: sat.ports,
+      satellite: { ...sat, parentId: satParentMap.get(sat.id) || 'router' },
+    });
+
+    edges.push({
+      id: `${parentNodeId}->${satNodeId}`,
+      sourceId: parentNodeId,
+      targetId: satNodeId,
+      x1: parentX,
+      y1: parentJunctionY,
+      x2: tree.x,
+      y2: satY - 32,
+      rxBps: satRx,
+      txBps: satTx,
+      active: satActive,
+      connectionType: sat.backhaulType,
+      linkSpeedMbps: sat.backhaulSpeedMbps,
+      linkSpeedLabel: backhaulLabel,
+      portLabel: sat.backhaulIface,
+    });
+
+    if (visibleChildCount > 0) {
+      junctions.push({
+        parentId: satNodeId,
+        x: tree.x,
+        y: satJunctionY,
         collapsed: satCollapsed,
-        ports: sat.ports,
-        satellite: sat,
+        hiddenCount: visibleChildCount,
       });
+    }
 
-      edges.push({
-        id: `${routerId}->${satNodeId}`,
-        sourceId: routerId,
-        targetId: satNodeId,
-        x1: rootX,
-        y1: routerJunctionY,
-        x2: placed.x,
-        y2: ROW_Y[2] - 32,
-        rxBps: satRx,
-        txBps: satTx,
-        active: satActive,
-        connectionType: sat.backhaulType,
-        linkSpeedMbps: sat.backhaulSpeedMbps,
-        linkSpeedLabel: backhaulLabel,
-        portLabel: sat.backhaulIface,
-      });
-
-      const satJunctionY = ROW_Y[2] + 84;
-      if (placed.item.children.length > 0) {
-        junctions.push({
-          parentId: satNodeId,
-          x: placed.x,
-          y: satJunctionY,
-          collapsed: satCollapsed,
-          hiddenCount: placed.item.children.length,
-        });
+    if (!satCollapsed) {
+      for (const sub of tree.childSats) {
+        emitSatTree(sub, satNodeId, tree.x, satJunctionY);
       }
+      const clientY = rowYForDepth(tree.depth + 1);
+      tree.visibleClients.forEach((child, idx) => {
+        const cx = tree.clientXs[idx];
+        const clientNodeId = `client:${child.host.ip}`;
+        const info = resolveClientDisplay(child.host, child.link);
+        const clientRx =
+          child.host.rxBps > 0 ? child.host.rxBps : child.link?.rxBps || 0;
+        const clientTx =
+          child.host.txBps > 0 ? child.host.txBps : child.link?.txBps || 0;
+        const clientActive = hasTangibleTraffic(clientRx, clientTx);
 
-      if (!satCollapsed) {
-        placed.item.children.forEach((child, idx) => {
-          hasRow3 = true;
-          const cx = placed.childXs[idx];
-          const clientNodeId = `client:${child.host.ip}`;
-          const info = resolveClientDisplay(child.host, child.link);
-          const clientRx =
-            child.host.rxBps > 0 ? child.host.rxBps : child.link?.rxBps || 0;
-          const clientTx =
-            child.host.txBps > 0 ? child.host.txBps : child.link?.txBps || 0;
-          const clientActive = hasTangibleTraffic(clientRx, clientTx);
-
-          nodes.push({
-            id: clientNodeId,
-            kind: 'client',
-            icon: inferTopologyDeviceIcon(child.host),
-            label: child.host.hostname,
-            sublabel: info.connType === 'wifi'
-              ? (info.wifiBand ? `${info.wifiBand} · ${info.speedLabel}` : info.speedLabel)
+        nodes.push({
+          id: clientNodeId,
+          kind: 'client',
+          icon: inferTopologyDeviceIcon(child.host),
+          label: child.host.hostname,
+          sublabel:
+            info.connType === 'wifi'
+              ? info.wifiBand
+                ? `${info.wifiBand} · ${info.speedLabel}`
+                : info.speedLabel
               : info.connType === 'ethernet'
                 ? 'Ethernet'
                 : 'Unknown',
-            ip: child.host.ip,
-            mac: child.host.mac,
-            vendor: child.host.vendor,
-            parentId: satNodeId,
-            column: 3,
-            x: cx,
-            y: ROW_Y[3],
-            rxBps: clientRx,
-            txBps: clientTx,
-            active: clientActive,
-            connected: true,
-            connectionType: info.connType,
-            linkSpeedMbps: info.speedMbps,
-            linkSpeedLabel: info.speedLabel,
-            wifiRxMbps: info.wifiRxMbps,
-            wifiTxMbps: info.wifiTxMbps,
-            wifiSignalDbm: info.wifiSignalDbm,
-            portLabel: info.portLabel,
-            childCount: 0,
-            collapsed: false,
-            host: child.host,
-          });
-
-          edges.push({
-            id: `${satNodeId}->${clientNodeId}`,
-            sourceId: satNodeId,
-            targetId: clientNodeId,
-            x1: placed.x,
-            y1: satJunctionY,
-            x2: cx,
-            y2: ROW_Y[3] - 28,
-            rxBps: clientRx,
-            txBps: clientTx,
-            active: clientActive,
-            connectionType: info.connType,
-            linkSpeedMbps: info.speedMbps,
-            linkSpeedLabel: info.speedLabel,
-            portLabel: info.portLabel,
-          });
+          ip: child.host.ip,
+          mac: child.host.mac,
+          vendor: child.host.vendor,
+          parentId: satNodeId,
+          column: tree.depth + 1,
+          x: cx,
+          y: clientY,
+          rxBps: clientRx,
+          txBps: clientTx,
+          active: clientActive,
+          connected: true,
+          connectionType: info.connType,
+          linkSpeedMbps: info.speedMbps,
+          linkSpeedLabel: info.speedLabel,
+          wifiRxMbps: info.wifiRxMbps,
+          wifiTxMbps: info.wifiTxMbps,
+          wifiSignalDbm: info.wifiSignalDbm,
+          portLabel: info.portLabel,
+          childCount: 0,
+          collapsed: false,
+          host: child.host,
         });
-      }
+
+        edges.push({
+          id: `${satNodeId}->${clientNodeId}`,
+          sourceId: satNodeId,
+          targetId: clientNodeId,
+          x1: tree.x,
+          y1: satJunctionY,
+          x2: cx,
+          y2: clientY - 28,
+          rxBps: clientRx,
+          txBps: clientTx,
+          active: clientActive,
+          connectionType: info.connType,
+          linkSpeedMbps: info.speedMbps,
+          linkSpeedLabel: info.speedLabel,
+          portLabel: info.portLabel,
+        });
+      });
+    }
+  };
+
+  for (const placed of rootPlaced) {
+    if (placed.item.kind === 'satellite') {
+      emitSatTree(placed.item.tree, routerId, rootX, routerJunctionY);
     } else {
       const { host, link } = placed.item.entry;
       const clientNodeId = `client:${host.ip}`;
@@ -1573,11 +1650,14 @@ export function buildTopologyGraph(
         kind: 'client',
         icon: inferTopologyDeviceIcon(host),
         label: host.hostname,
-        sublabel: info.connType === 'wifi'
-          ? (info.wifiBand ? `${info.wifiBand} · ${info.speedLabel}` : info.speedLabel)
-          : info.connType === 'ethernet'
-            ? 'Ethernet'
-            : 'Unknown',
+        sublabel:
+          info.connType === 'wifi'
+            ? info.wifiBand
+              ? `${info.wifiBand} · ${info.speedLabel}`
+              : info.speedLabel
+            : info.connType === 'ethernet'
+              ? 'Ethernet'
+              : 'Unknown',
         ip: host.ip,
         mac: host.mac,
         vendor: host.vendor,
@@ -1620,7 +1700,7 @@ export function buildTopologyGraph(
     }
   }
 
-  const totalHeight = hasRow3 ? 710 : 540;
+  const totalHeight = maxRowDepth >= 3 ? rowYForDepth(maxRowDepth) + 126 : 540;
 
   return {
     nodes,

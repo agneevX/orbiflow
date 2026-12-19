@@ -48,7 +48,11 @@ import {
   hasTangibleTraffic,
 } from '../lib/formatters';
 import { normalizeMac } from '../lib/deviceIdentity';
-import { SatelliteManager, type SatelliteSavePayload } from './SatelliteManager';
+import {
+  SatelliteManager,
+  type SatelliteSavePayload,
+  type SatelliteTestResponse,
+} from './SatelliteManager';
 
 interface TrafficMapViewProps {
   snapshot: DashboardSnapshot;
@@ -59,9 +63,7 @@ interface TrafficMapViewProps {
   onInspectHostFlows: (host: HostSummary) => void;
   onSaveSatellite: (payload: SatelliteSavePayload) => Promise<{ ok: boolean; error?: string }>;
   onDeleteSatellite: (id: string) => Promise<void>;
-  onTestSatellite: (
-    payload: SatelliteSavePayload
-  ) => Promise<{ ok: boolean; error?: string; summary?: string }>;
+  onTestSatellite: (payload: SatelliteSavePayload) => Promise<SatelliteTestResponse>;
 }
 
 type ConnectionFilter = 'all' | 'active' | 'wifi' | 'ethernet' | 'unknown';
@@ -115,15 +117,17 @@ function PortStrip({
   ports,
   expectedCount = 4,
   isRouter = false,
+  preserveAll = false,
 }: {
   ports: EthernetPortMetrics[];
   expectedCount?: number;
   isRouter?: boolean;
+  preserveAll?: boolean;
 }) {
   const displayPorts: Array<EthernetPortMetrics & { placeholder?: boolean }> = useMemo(() => {
-    if (ports.length > 0) return ports.slice(0, expectedCount);
+    if (ports.length > 0) return preserveAll ? ports : ports.slice(0, expectedCount);
     // Render clean placeholder port bays if probe hasn't reported port telemetry yet
-    return Array.from({ length: expectedCount }, (_, idx) => {
+    return Array.from({ length: Math.max(1, expectedCount) }, (_, idx) => {
       const isWan = isRouter && idx === 0;
       const lanNum = isRouter ? idx : idx + 1;
       return {
@@ -140,12 +144,14 @@ function PortStrip({
         placeholder: true,
       };
     });
-  }, [ports, expectedCount, isRouter]);
+  }, [ports, expectedCount, isRouter, preserveAll]);
+
+  const gridCols = Math.min(Math.max(displayPorts.length, 1), 6);
 
   return (
     <div
       className="grid gap-1.5"
-      style={{ gridTemplateColumns: `repeat(${displayPorts.length}, minmax(0, 1fr))` }}
+      style={{ gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))` }}
     >
       {displayPorts.map((port) => {
         const isUp = port.linkUp;
@@ -661,18 +667,20 @@ export function TrafficMapView({
     stabilizedClients,
   ]);
 
-  const apColumns = useMemo(() => {
+  const { apColumns, childApColumnsByParent, apParentNameBySatId } = useMemo(() => {
     const routerClients = filteredClientsByAp.get('router') || [];
     const routerCounts = totalCountsByAp.get('router') || { total: 0, active: 0 };
     const routerChildRx = routerClients.reduce((acc, c) => acc + c.host.rxBps, 0);
     const routerChildTx = routerClients.reduce((acc, c) => acc + c.host.txBps, 0);
 
-    const cols: Array<{
+    type ApColumn = {
       key: string;
       kind: 'router' | 'satellite';
       name: string;
       subtitle: string;
       connected: boolean;
+      parentKey: string | null;
+      parentName?: string;
       backhaulLabel?: string;
       backhaulType?: 'ethernet' | 'wifi';
       backhaulSignalDbm?: number;
@@ -683,20 +691,41 @@ export function TrafficMapView({
       totalCount: number;
       activeCount: number;
       sat?: SatelliteTelemetry;
-    }> = [
-      {
-        key: 'router',
-        kind: 'router',
-        name: `${routerLabel} (Main AP)`,
-        subtitle: 'Direct Wi-Fi & Wired LAN',
-        connected: snapshot.probe.connected,
-        rxBps: routerChildRx,
-        txBps: routerChildTx,
-        clients: routerClients,
-        totalCount: routerCounts.total,
-        activeCount: routerCounts.active,
-      },
-    ];
+    };
+
+    const routerCol: ApColumn = {
+      key: 'router',
+      kind: 'router',
+      name: `${routerLabel} (Main AP)`,
+      subtitle: 'Direct Wi-Fi & Wired LAN',
+      connected: snapshot.probe.connected,
+      parentKey: null,
+      rxBps: routerChildRx,
+      txBps: routerChildTx,
+      clients: routerClients,
+      totalCount: routerCounts.total,
+      activeCount: routerCounts.active,
+    };
+
+    const satById = new Map(satellites.map((s) => [s.id, s]));
+    const resolveEffectiveSatParent = (sat: SatelliteTelemetry): string => {
+      const raw = sat.parentId?.trim() || 'router';
+      if (!raw || raw === 'router' || raw === sat.id || !satById.has(raw)) return 'router';
+      const visited = new Set<string>([sat.id]);
+      let cur = raw;
+      while (cur && cur !== 'router' && satById.has(cur)) {
+        if (visited.has(cur)) return 'router';
+        visited.add(cur);
+        const next = satById.get(cur)?.parentId?.trim() || 'router';
+        if (next === 'router') return raw;
+        cur = next;
+      }
+      return raw;
+    };
+
+    const topLevel: ApColumn[] = [routerCol];
+    const childrenMap = new Map<string, ApColumn[]>();
+    const parentNames = new Map<string, string>();
 
     for (const sat of satellites) {
       const key = `sat:${sat.id}`;
@@ -704,12 +733,21 @@ export function TrafficMapView({
       const counts = totalCountsByAp.get(key) || { total: 0, active: 0 };
       const childRx = clients.reduce((acc, c) => acc + c.host.rxBps, 0);
       const childTx = clients.reduce((acc, c) => acc + c.host.txBps, 0);
-      cols.push({
+      const effectiveParentId = resolveEffectiveSatParent(sat);
+      const parentName =
+        effectiveParentId === 'router'
+          ? routerLabel
+          : satById.get(effectiveParentId)?.name || routerLabel;
+      parentNames.set(sat.id, parentName);
+
+      const col: ApColumn = {
         key,
         kind: 'satellite',
         name: sat.name,
         subtitle: sat.host,
         connected: sat.connected,
+        parentKey: effectiveParentId === 'router' ? 'router' : `sat:${effectiveParentId}`,
+        parentName: effectiveParentId === 'router' ? undefined : parentName,
         backhaulLabel: formatLinkSpeed(sat.backhaulSpeedMbps, sat.backhaulType, sat.connected),
         backhaulType: sat.backhaulType,
         backhaulSignalDbm: sat.backhaulSignalDbm,
@@ -720,10 +758,22 @@ export function TrafficMapView({
         totalCount: counts.total,
         activeCount: counts.active,
         sat,
-      });
+      };
+
+      if (effectiveParentId === 'router') {
+        topLevel.push(col);
+      } else {
+        const list = childrenMap.get(`sat:${effectiveParentId}`) || [];
+        list.push(col);
+        childrenMap.set(`sat:${effectiveParentId}`, list);
+      }
     }
 
-    return cols;
+    return {
+      apColumns: topLevel,
+      childApColumnsByParent: childrenMap,
+      apParentNameBySatId: parentNames,
+    };
   }, [
     filteredClientsByAp,
     totalCountsByAp,
@@ -738,6 +788,297 @@ export function TrafficMapView({
       : apColumns.length === 2
         ? 'grid-cols-1 lg:grid-cols-2'
         : 'grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3';
+
+  const renderApCard = (col: (typeof apColumns)[number], depth = 0) => {
+    const isCollapsed = collapsedNodes.has(col.key);
+    const isSelected =
+      (col.kind === 'router' && selection?.kind === 'router') ||
+      (col.kind === 'satellite' &&
+        selection?.kind === 'satellite' &&
+        selection.satId === col.sat?.id);
+    const maxClientRate = col.clients.reduce(
+      (mx, c) => Math.max(mx, c.host.rxBps + c.host.txBps),
+      1
+    );
+    const nestedChildren =
+      col.kind === 'satellite' ? childApColumnsByParent.get(col.key) || [] : [];
+
+    return (
+      <div key={col.key} className={depth > 0 ? 'space-y-0' : 'space-y-0'}>
+        {depth > 0 && (
+          <div className="flex flex-col items-center py-0" aria-hidden="true">
+            <div className="w-0.5 h-3.5 bg-sky-500/40" />
+          </div>
+        )}
+        <section
+          data-testid={col.kind === 'satellite' ? `map-node-sat:${col.sat?.id}` : 'map-ap-router'}
+          className={`rounded-2xl border overflow-hidden transition-colors ${
+            isSelected
+              ? 'app-surface border-sky-500 ring-2 ring-sky-500/20'
+              : depth > 0
+                ? 'app-surface border-sky-500/30'
+                : 'app-surface app-border'
+          }`}
+        >
+          {/* AP / Satellite Column Header */}
+          <div className="p-3.5 border-b app-border space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (col.kind === 'router') {
+                    setSelection((cur) => (cur?.kind === 'router' ? null : { kind: 'router' }));
+                  } else if (col.sat) {
+                    const satId = col.sat.id;
+                    setSelection((cur) =>
+                      cur?.kind === 'satellite' && cur.satId === satId
+                        ? null
+                        : { kind: 'satellite', satId }
+                    );
+                  }
+                }}
+                className="flex items-center gap-2.5 min-w-0 text-left flex-1 group"
+              >
+                <div
+                  className={`h-9 w-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                    col.kind === 'satellite'
+                      ? 'bg-sky-500/12 border-sky-500/25 text-sky-500'
+                      : 'bg-indigo-500/12 border-indigo-500/25 text-indigo-400'
+                  }`}
+                >
+                  {col.kind === 'satellite' ? (
+                    <Radio className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Network className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="font-display text-sm font-semibold truncate group-hover:text-sky-500 transition-colors">
+                      {col.name}
+                    </h3>
+                    <span
+                      className={`h-2 w-2 rounded-full shrink-0 ${
+                        col.connected ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                      title={col.connected ? 'Online' : 'Offline'}
+                    />
+                  </div>
+                  <div className="text-[11px] app-text-muted flex flex-wrap items-center gap-x-1.5 font-mono tabular-nums">
+                    <span>{col.subtitle}</span>
+                    {col.backhaulLabel && (
+                      <>
+                        <span>·</span>
+                        <span className="inline-flex items-center gap-1">
+                          {col.backhaulType === 'wifi' ? (
+                            <Wifi className="h-3 w-3 text-sky-500" aria-hidden="true" />
+                          ) : (
+                            <Cable className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                          )}
+                          {col.backhaulLabel}
+                        </span>
+                      </>
+                    )}
+                    {col.backhaulSignalDbm !== undefined && (
+                      <span>({col.backhaulSignalDbm} dBm)</span>
+                    )}
+                  </div>
+                  {col.parentName && (
+                    <div className="text-[10px] text-sky-500/90 mt-0.5 truncate">
+                      Uplink via {col.parentName}
+                    </div>
+                  )}
+                </div>
+              </button>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="text-right font-mono text-[11px] tabular-nums">
+                  <div style={{ color: theme.txColor }}>↑ {formatBandwidth(col.txBps, unit)}</div>
+                  <div style={{ color: theme.rxColor }}>↓ {formatBandwidth(col.rxBps, unit)}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleNodeCollapse(col.key)}
+                  aria-expanded={!isCollapsed}
+                  aria-label={isCollapsed ? `Expand ${col.name}` : `Collapse ${col.name}`}
+                  className="p-1.5 rounded-lg border app-border app-row-hover app-text-muted"
+                >
+                  {isCollapsed ? (
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Physical LAN Ports Bar (supports custom OpenWrt port counts) */}
+            {col.kind === 'satellite' && (
+              <PortStrip
+                ports={col.ports || []}
+                expectedCount={col.ports && col.ports.length > 0 ? col.ports.length : 4}
+                preserveAll={Boolean(col.sat?.portsConfigured)}
+              />
+            )}
+
+            {/* AP Roster Summary Bar */}
+            <div className="flex items-center justify-between text-[11px] app-text-muted">
+              <span className="tabular-nums">
+                {col.clients.length === col.totalCount
+                  ? `${col.totalCount} device${col.totalCount === 1 ? '' : 's'}`
+                  : `${col.clients.length} of ${col.totalCount} devices`}
+                {nestedChildren.length > 0
+                  ? ` · ${nestedChildren.length} downstream AP${nestedChildren.length === 1 ? '' : 's'}`
+                  : ''}
+              </span>
+              <span className="tabular-nums">{col.activeCount} active</span>
+            </div>
+          </div>
+
+          {/* Scrollable, Deterministic Client Roster */}
+          {!isCollapsed && (
+            <div className="max-h-[440px] overflow-y-auto divide-y app-border">
+              {col.clients.length === 0 ? (
+                <div className="py-6 px-4 text-center text-xs app-text-muted">
+                  {col.totalCount === 0
+                    ? 'No clients currently attached to this node.'
+                    : 'No clients match the active filters.'}
+                </div>
+              ) : (
+                col.clients.map((entry) => {
+                  const { host } = entry;
+                  const isClientSelected =
+                    selection?.kind === 'client' && selection.ip === host.ip;
+                  const icon = inferTopologyDeviceIcon(host);
+                  const rateSum = host.rxBps + host.txBps;
+                  const barPct = entry.active
+                    ? Math.max(6, Math.min(100, Math.round((rateSum / maxClientRate) * 100)))
+                    : 0;
+
+                  return (
+                    <button
+                      key={host.ip}
+                      type="button"
+                      data-testid={`map-node-client:${host.ip}`}
+                      onClick={() =>
+                        setSelection((cur) =>
+                          cur?.kind === 'client' && cur.ip === host.ip
+                            ? null
+                            : { kind: 'client', ip: host.ip }
+                        )
+                      }
+                      className={`w-full h-[52px] text-left px-3.5 py-0 flex items-center transition-colors relative overflow-hidden ${
+                        isClientSelected ? 'bg-sky-500/12' : 'app-row-hover'
+                      } ${entry.stale ? 'opacity-65' : ''}`}
+                    >
+                      <div className="flex items-center justify-between gap-2.5 w-full min-w-0">
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <div
+                            className={`h-8 w-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                              entry.active
+                                ? 'border-sky-500/35 bg-sky-500/10 text-sky-500'
+                                : 'app-border app-input app-text-muted'
+                            }`}
+                          >
+                            <ClientDeviceIcon icon={icon} className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 min-w-0 leading-4">
+                              <span
+                                className={`text-xs truncate ${
+                                  entry.active ? 'font-semibold' : 'font-medium app-text-secondary'
+                                }`}
+                                title={host.hostname}
+                              >
+                                {host.hostname}
+                              </span>
+                              {entry.stale && (
+                                <span className="text-[10px] app-text-muted shrink-0">Idle</span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 flex flex-nowrap items-center gap-x-1.5 text-[11px] leading-4 app-text-muted overflow-hidden whitespace-nowrap">
+                              <span className="font-mono tabular-nums shrink-0">{host.ip}</span>
+                              {host.vlanName && (
+                                <span
+                                  title={host.vlanCidr}
+                                  className="px-1.5 py-0 rounded bg-violet-500/15 text-violet-400 text-[10px] font-medium leading-4 shrink-0"
+                                >
+                                  {host.vlanName}
+                                </span>
+                              )}
+                              <span aria-hidden="true" className="shrink-0">
+                                ·
+                              </span>
+                              {entry.connectionType === 'wifi' ? (
+                                <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                  <Wifi className="h-3 w-3 text-sky-500 shrink-0" aria-hidden="true" />
+                                  <span className="truncate">{entry.wifiBand || 'Wi-Fi'}</span>
+                                </span>
+                              ) : entry.connectionType === 'ethernet' ? (
+                                <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                  <Cable
+                                    className="h-3 w-3 text-emerald-500 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate">Ethernet</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                  <HelpCircle
+                                    className="h-3 w-3 app-text-muted shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate">Unknown</span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right font-mono text-[11px] leading-4 tabular-nums shrink-0">
+                          <div
+                            style={entry.active ? { color: theme.txColor } : undefined}
+                            className={entry.active ? 'font-medium' : 'app-text-muted'}
+                          >
+                            ↑ {formatBandwidth(host.txBps, unit)}
+                          </div>
+                          <div
+                            style={entry.active ? { color: theme.rxColor } : undefined}
+                            className={entry.active ? 'font-medium' : 'app-text-muted'}
+                          >
+                            ↓ {formatBandwidth(host.rxBps, unit)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {barPct > 0 && (
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-3.5 bottom-0 h-[2px] rounded-full bg-slate-500/15 overflow-hidden"
+                        >
+                          <div
+                            className="h-full rounded-full bg-sky-500/70 transition-all duration-500"
+                            style={{ width: `${barPct}%` }}
+                          />
+                        </div>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Downstream APs connected to this satellite/AP */}
+        {nestedChildren.length > 0 && (
+          <div className="pl-4 border-l-2 border-sky-500/25 ml-5 space-y-2">
+            {nestedChildren.map((child) => renderApCard(child, depth + 1))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-4" data-testid="traffic-map-viewport">
@@ -991,276 +1332,9 @@ export function TrafficMapView({
           )}
         </div>
 
-        {/* TIER 3: Main AP + Satellites Columns with Scrollable, Rock-Steady Device Rosters */}
+        {/* TIER 3: Main AP + Satellites Columns (with nested downstream AP chains) */}
         <div className={`grid gap-4 items-start ${gridColsClass}`}>
-          {apColumns.map((col) => {
-            const isCollapsed = collapsedNodes.has(col.key);
-            const isSelected =
-              (col.kind === 'router' && selection?.kind === 'router') ||
-              (col.kind === 'satellite' &&
-                selection?.kind === 'satellite' &&
-                selection.satId === col.sat?.id);
-            const maxClientRate = col.clients.reduce(
-              (mx, c) => Math.max(mx, c.host.rxBps + c.host.txBps),
-              1
-            );
-
-            return (
-              <section
-                key={col.key}
-                data-testid={col.kind === 'satellite' ? `map-node-sat:${col.sat?.id}` : 'map-ap-router'}
-                className={`rounded-2xl border overflow-hidden transition-colors ${
-                  isSelected
-                    ? 'app-surface border-sky-500 ring-2 ring-sky-500/20'
-                    : 'app-surface app-border'
-                }`}
-              >
-                {/* AP / Satellite Column Header */}
-                <div className="p-3.5 border-b app-border space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (col.kind === 'router') {
-                          setSelection((cur) =>
-                            cur?.kind === 'router' ? null : { kind: 'router' }
-                          );
-                        } else if (col.sat) {
-                          const satId = col.sat.id;
-                          setSelection((cur) =>
-                            cur?.kind === 'satellite' && cur.satId === satId
-                              ? null
-                              : { kind: 'satellite', satId }
-                          );
-                        }
-                      }}
-                      className="flex items-center gap-2.5 min-w-0 text-left flex-1 group"
-                    >
-                      <div
-                        className={`h-9 w-9 rounded-xl border flex items-center justify-center shrink-0 ${
-                          col.kind === 'satellite'
-                            ? 'bg-sky-500/12 border-sky-500/25 text-sky-500'
-                            : 'bg-indigo-500/12 border-indigo-500/25 text-indigo-400'
-                        }`}
-                      >
-                        {col.kind === 'satellite' ? (
-                          <Radio className="h-4 w-4" aria-hidden="true" />
-                        ) : (
-                          <Network className="h-4 w-4" aria-hidden="true" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <h3 className="font-display text-sm font-semibold truncate group-hover:text-sky-500 transition-colors">
-                            {col.name}
-                          </h3>
-                          <span
-                            className={`h-2 w-2 rounded-full shrink-0 ${
-                              col.connected ? 'bg-emerald-500' : 'bg-amber-500'
-                            }`}
-                            title={col.connected ? 'Online' : 'Offline'}
-                          />
-                        </div>
-                        <div className="text-[11px] app-text-muted flex flex-wrap items-center gap-x-1.5 font-mono tabular-nums">
-                          <span>{col.subtitle}</span>
-                          {col.backhaulLabel && (
-                            <>
-                              <span>·</span>
-                              <span className="inline-flex items-center gap-1">
-                                {col.backhaulType === 'wifi' ? (
-                                  <Wifi className="h-3 w-3 text-sky-500" aria-hidden="true" />
-                                ) : (
-                                  <Cable className="h-3 w-3 text-emerald-500" aria-hidden="true" />
-                                )}
-                                {col.backhaulLabel}
-                              </span>
-                            </>
-                          )}
-                          {col.backhaulSignalDbm !== undefined && (
-                            <span>({col.backhaulSignalDbm} dBm)</span>
-                          )}
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <div className="text-right font-mono text-[11px] tabular-nums">
-                        <div style={{ color: theme.txColor }}>
-                          ↑ {formatBandwidth(col.txBps, unit)}
-                        </div>
-                        <div style={{ color: theme.rxColor }}>
-                          ↓ {formatBandwidth(col.rxBps, unit)}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => toggleNodeCollapse(col.key)}
-                        aria-expanded={!isCollapsed}
-                        aria-label={isCollapsed ? `Expand ${col.name}` : `Collapse ${col.name}`}
-                        className="p-1.5 rounded-lg border app-border app-row-hover app-text-muted"
-                      >
-                        {isCollapsed ? (
-                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Satellite 4 Physical LAN Ports Bar */}
-                  {col.kind === 'satellite' && (
-                    <PortStrip ports={col.ports || []} expectedCount={4} />
-                  )}
-
-                  {/* AP Roster Summary Bar */}
-                  <div className="flex items-center justify-between text-[11px] app-text-muted">
-                    <span className="tabular-nums">
-                      {col.clients.length === col.totalCount
-                        ? `${col.totalCount} device${col.totalCount === 1 ? '' : 's'}`
-                        : `${col.clients.length} of ${col.totalCount} devices`}
-                    </span>
-                    <span className="tabular-nums">
-                      {col.activeCount} active
-                    </span>
-                  </div>
-                </div>
-
-                {/* Scrollable, Deterministic Client Roster */}
-                {!isCollapsed && (
-                  <div className="max-h-[440px] overflow-y-auto divide-y app-border">
-                    {col.clients.length === 0 ? (
-                      <div className="py-8 px-4 text-center text-xs app-text-muted">
-                        {col.totalCount === 0
-                          ? 'No clients currently attached to this node.'
-                          : 'No clients match the active filters.'}
-                      </div>
-                    ) : (
-                      col.clients.map((entry) => {
-                        const { host } = entry;
-                        const isClientSelected =
-                          selection?.kind === 'client' && selection.ip === host.ip;
-                        const icon = inferTopologyDeviceIcon(host);
-                        const rateSum = host.rxBps + host.txBps;
-                        const barPct = entry.active
-                          ? Math.max(6, Math.min(100, Math.round((rateSum / maxClientRate) * 100)))
-                          : 0;
-
-                        return (
-                          <button
-                            key={host.ip}
-                            type="button"
-                            data-testid={`map-node-client:${host.ip}`}
-                            onClick={() =>
-                              setSelection((cur) =>
-                                cur?.kind === 'client' && cur.ip === host.ip
-                                  ? null
-                                  : { kind: 'client', ip: host.ip }
-                              )
-                            }
-                            className={`w-full h-[52px] text-left px-3.5 py-0 flex items-center transition-colors relative overflow-hidden ${
-                              isClientSelected
-                                ? 'bg-sky-500/12'
-                                : 'app-row-hover'
-                            } ${entry.stale ? 'opacity-65' : ''}`}
-                          >
-                            <div className="flex items-center justify-between gap-2.5 w-full min-w-0">
-                              {/* Left: Device Icon + Name + IP + VLAN + Link */}
-                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                                <div
-                                  className={`h-8 w-8 rounded-lg border flex items-center justify-center shrink-0 ${
-                                    entry.active
-                                      ? 'border-sky-500/35 bg-sky-500/10 text-sky-500'
-                                      : 'app-border app-input app-text-muted'
-                                  }`}
-                                >
-                                  <ClientDeviceIcon icon={icon} className="h-4 w-4" />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5 min-w-0 leading-4">
-                                    <span
-                                      className={`text-xs truncate ${
-                                        entry.active ? 'font-semibold' : 'font-medium app-text-secondary'
-                                      }`}
-                                      title={host.hostname}
-                                    >
-                                      {host.hostname}
-                                    </span>
-                                    {entry.stale && (
-                                      <span className="text-[10px] app-text-muted shrink-0">
-                                        Idle
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="mt-0.5 flex flex-nowrap items-center gap-x-1.5 text-[11px] leading-4 app-text-muted overflow-hidden whitespace-nowrap">
-                                    <span className="font-mono tabular-nums shrink-0">{host.ip}</span>
-                                    {host.vlanName && (
-                                      <span
-                                        title={host.vlanCidr}
-                                        className="px-1.5 py-0 rounded bg-violet-500/15 text-violet-400 text-[10px] font-medium leading-4 shrink-0"
-                                      >
-                                        {host.vlanName}
-                                      </span>
-                                    )}
-                                    <span aria-hidden="true" className="shrink-0">·</span>
-                                    {entry.connectionType === 'wifi' ? (
-                                      <span className="inline-flex items-center gap-1 min-w-0 truncate">
-                                        <Wifi className="h-3 w-3 text-sky-500 shrink-0" aria-hidden="true" />
-                                        <span className="truncate">{entry.wifiBand || 'Wi-Fi'}</span>
-                                      </span>
-                                    ) : entry.connectionType === 'ethernet' ? (
-                                      <span className="inline-flex items-center gap-1 min-w-0 truncate">
-                                        <Cable className="h-3 w-3 text-emerald-500 shrink-0" aria-hidden="true" />
-                                        <span className="truncate">Ethernet</span>
-                                      </span>
-                                    ) : (
-                                      <span className="inline-flex items-center gap-1 min-w-0 truncate">
-                                        <HelpCircle className="h-3 w-3 app-text-muted shrink-0" aria-hidden="true" />
-                                        <span className="truncate">Unknown</span>
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Right: Live Tx / Rx */}
-                              <div className="text-right font-mono text-[11px] leading-4 tabular-nums shrink-0">
-                                <div
-                                  style={entry.active ? { color: theme.txColor } : undefined}
-                                  className={entry.active ? 'font-medium' : 'app-text-muted'}
-                                >
-                                  ↑ {formatBandwidth(host.txBps, unit)}
-                                </div>
-                                <div
-                                  style={entry.active ? { color: theme.rxColor } : undefined}
-                                  className={entry.active ? 'font-medium' : 'app-text-muted'}
-                                >
-                                  ↓ {formatBandwidth(host.rxBps, unit)}
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Subtle live throughput micro-bar overlaid at bottom edge so row height never shifts */}
-                            {barPct > 0 && (
-                              <div
-                                aria-hidden="true"
-                                className="pointer-events-none absolute inset-x-3.5 bottom-0 h-[2px] rounded-full bg-slate-500/15 overflow-hidden"
-                              >
-                                <div
-                                  className="h-full rounded-full bg-sky-500/70 transition-all duration-500"
-                                  style={{ width: `${barPct}%` }}
-                                />
-                              </div>
-                            )}
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                )}
-              </section>
-            );
-          })}
+          {apColumns.map((col) => renderApCard(col, 0))}
         </div>
       </div>
 
@@ -1277,7 +1351,9 @@ export function TrafficMapView({
                 {inspectorData.kind === 'router'
                   ? 'Main Router'
                   : inspectorData.kind === 'satellite'
-                    ? 'Orbi Satellite'
+                    ? inspectorData.sat.source === 'router'
+                      ? 'Orbi Satellite'
+                      : 'Access Point / Satellite'
                     : inspectorData.kind === 'internet'
                       ? 'Internet Uplink'
                       : 'Connected Device'}
@@ -1462,10 +1538,16 @@ export function TrafficMapView({
               </div>
             )}
 
-            {/* Satellite Details + 4 LAN Ports */}
+            {/* Satellite / AP Details + Configured Ethernet Ports */}
             {inspectorData.kind === 'satellite' && (
               <div className="space-y-3">
                 <div className="space-y-1.5 text-xs app-text-muted">
+                  <div className="flex items-center justify-between">
+                    <span>Connected To</span>
+                    <span className="font-mono app-text-secondary">
+                      {apParentNameBySatId.get(inspectorData.sat.id) || routerLabel}
+                    </span>
+                  </div>
                   <div className="flex items-center justify-between">
                     <span>Backhaul Mode</span>
                     <span className="font-mono app-text-secondary">
@@ -1536,10 +1618,11 @@ export function TrafficMapView({
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-semibold flex items-center gap-1.5">
                       <Server className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
-                      <span>Ethernet Ports (4 LAN)</span>
+                      <span>Ethernet Ports</span>
                     </h4>
                     <span className="text-[11px] font-mono app-text-muted tabular-nums">
-                      {inspectorData.sat.ports?.length || 0} ports
+                      {inspectorData.sat.ports?.length || 0} port
+                      {(inspectorData.sat.ports?.length || 0) === 1 ? '' : 's'}
                     </span>
                   </div>
                   <PortNegotiationTable
@@ -1648,7 +1731,7 @@ export function TrafficMapView({
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Orbi Satellites SSH Configuration"
+            aria-label="Satellites and Access Points SSH Configuration"
             data-testid="satellite-modal"
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl border app-border app-surface shadow-2xl"
@@ -1657,11 +1740,11 @@ export function TrafficMapView({
               <div>
                 <h2 className="font-display text-sm font-semibold flex items-center gap-2">
                   <Radio className="h-4 w-4 text-sky-500" aria-hidden="true" />
-                  <span>Orbi Satellites (Stateless SSH)</span>
+                  <span>Satellites & Access Points (Stateless SSH)</span>
                 </h2>
                 <p className="text-xs app-text-muted mt-0.5">
-                  Collect Orbi-to-Satellite backhaul traffic, LAN clients, and Ethernet negotiation
-                  rates without persistent satellite storage.
+                  Configure upstream AP hierarchy, map physical ports (e.g. OpenWrt swconfig), and
+                  poll per-port link rates with zero files written.
                 </p>
               </div>
               <button

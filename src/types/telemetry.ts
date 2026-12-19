@@ -113,6 +113,26 @@ export interface SatelliteClientLink {
 }
 
 export type SatelliteAuthMethod = 'password' | 'key';
+export type SatellitePortRole = 'lan' | 'backhaul' | 'wan';
+
+export interface SatellitePortConfig {
+  id: string;
+  label?: string;
+  enabled?: boolean;
+  role?: SatellitePortRole;
+}
+
+export interface DiscoveredSatellitePort {
+  id: string;
+  source: 'switch' | 'iface';
+  linkUp: boolean;
+  speedMbps: number;
+  duplex: 'full' | 'half' | 'unknown';
+  isCpuPort?: boolean;
+  inDefaultVlan?: boolean;
+  rxBytes: number;
+  txBytes: number;
+}
 
 export interface SatelliteConfig {
   id: string;
@@ -124,6 +144,8 @@ export interface SatelliteConfig {
   password?: string;
   privateKey?: string;
   backhaulInterface?: string;
+  parentId?: string;
+  ports?: SatellitePortConfig[];
   pollIntervalSec: number;
   enabled: boolean;
 }
@@ -138,6 +160,8 @@ export interface PublicSatelliteConfig {
   hasPassword: boolean;
   hasPrivateKey: boolean;
   backhaulInterface: string;
+  parentId?: string;
+  ports?: SatellitePortConfig[];
   pollIntervalSec: number;
   enabled: boolean;
 }
@@ -179,6 +203,8 @@ export interface SatelliteTelemetry {
   lastSeen: number;
   lastError?: string;
   uptimeSec: number;
+  parentId?: string;
+  portsConfigured?: boolean;
   backhaulType: 'ethernet' | 'wifi';
   backhaulIface: string;
   backhaulSpeedMbps: number;
