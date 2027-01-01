@@ -7,7 +7,7 @@ import { TrafficMapView } from './components/TrafficMapView';
 import { FlowsView } from './components/FlowsView';
 import { HostsView } from './components/HostsView';
 import { AlertsView } from './components/AlertsView';
-import { SetupView } from './components/SetupView';
+import { SetupView, type RoutersSection } from './components/SetupView';
 import { SettingsView } from './components/SettingsView';
 import { FlowInspectorDrawer } from './components/FlowInspectorDrawer';
 import type { SatelliteSavePayload } from './components/SatelliteManager';
@@ -108,6 +108,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [devicesSubTab, setDevicesSubTab] = useState<DevicesSubTab>(initialRoute.devicesSubTab);
+  const [routersSection, setRoutersSection] = useState<RoutersSection>('agent');
   const [timeWindow, setTimeWindow] = useState<TimeWindow>('5m');
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
@@ -247,6 +248,11 @@ export default function App() {
         }
       }
     }
+  };
+
+  const openRoutersAndAgent = (section: RoutersSection) => {
+    setRoutersSection(section);
+    navigate('setup', 'list', '');
   };
 
   useEffect(() => {
@@ -1026,7 +1032,7 @@ export default function App() {
                   {!isUpdating && !p.selfUpdateSupported && featureVisibility.agent && (
                     <button
                       type="button"
-                      onClick={() => navigate('setup', 'list', '')}
+                      onClick={() => openRoutersAndAgent('agent')}
                       className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg app-btn-primary text-xs font-semibold"
                     >
                       <span>Update via SSH</span>
@@ -1120,9 +1126,9 @@ export default function App() {
               paused={paused}
               connectionsEnabled={featureVisibility.connections}
               onInspectHostFlows={handleSelectHost}
-              onSaveSatellite={handleSaveSatellite}
-              onDeleteSatellite={handleDeleteSatellite}
-              onTestSatellite={handleTestSatellite}
+              onManageRouters={
+                featureVisibility.agent ? () => openRoutersAndAgent('satellites') : undefined
+              }
             />
           )}
 
@@ -1150,6 +1156,14 @@ export default function App() {
                 await handleSaveSettings({ probeAutoUpdate: enabled });
               }}
               onTriggerProbeUpdate={handleTriggerProbeUpdate}
+              activeSection={routersSection}
+              onChangeSection={setRoutersSection}
+              satellites={snapshot.topology?.satellites || []}
+              satelliteConfigs={snapshot.topology?.satelliteConfigs || []}
+              unit={unit}
+              onSaveSatellite={handleSaveSatellite}
+              onDeleteSatellite={handleDeleteSatellite}
+              onTestSatellite={handleTestSatellite}
             />
           )}
 
@@ -1159,14 +1173,10 @@ export default function App() {
               serverStats={snapshot.serverStats}
               detectedSubnets={snapshot.detectedSubnets || []}
               sampleHostIp={snapshot.hosts[0]?.ip}
-              satellites={snapshot.topology?.satellites || []}
-              satelliteConfigs={snapshot.topology?.satelliteConfigs || []}
               unit={unit}
               onChangeUnit={setUnit}
               onSaveSettings={handleSaveSettings}
-              onSaveSatellite={handleSaveSatellite}
-              onDeleteSatellite={handleDeleteSatellite}
-              onTestSatellite={handleTestSatellite}
+              onOpenRoutersTab={featureVisibility.agent ? openRoutersAndAgent : undefined}
             />
           )}
         </main>

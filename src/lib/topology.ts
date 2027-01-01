@@ -406,6 +406,43 @@ function normalizeSatelliteInfoRecord(rec: Record<string, unknown>): SatelliteIn
   };
 }
 
+function deduplicateSatelliteInfoEntries(entries: SatelliteInfoEntry[]): SatelliteInfoEntry[] {
+  const result: SatelliteInfoEntry[] = [];
+  for (const entry of entries) {
+    const normMac = entry.mac ? normalizeMac(entry.mac) : '';
+    const normIp = entry.ip?.trim().toLowerCase() || '';
+    const existing = result.find((cand) => {
+      const cMac = cand.mac ? normalizeMac(cand.mac) : '';
+      const cIp = cand.ip?.trim().toLowerCase() || '';
+      if (normMac && cMac && normMac === cMac) return true;
+      if (normIp && cIp && normIp === cIp) return true;
+      return false;
+    });
+    if (!existing) {
+      result.push({ ...entry });
+      continue;
+    }
+    if (!existing.ip && entry.ip) existing.ip = entry.ip;
+    if (!existing.mac && entry.mac) existing.mac = entry.mac;
+    if (!existing.name && entry.name) existing.name = entry.name;
+    if (!existing.model && entry.model) existing.model = entry.model;
+    if (!existing.band && entry.band) existing.band = entry.band;
+    if (existing.signalDbm === undefined && entry.signalDbm !== undefined) {
+      existing.signalDbm = entry.signalDbm;
+    }
+    if (!existing.backhaulStatus && entry.backhaulStatus) {
+      existing.backhaulStatus = entry.backhaulStatus;
+    }
+    const curSpeed = existing.backhaulSpeedMbps || 0;
+    const nextSpeed = entry.backhaulSpeedMbps || 0;
+    if (nextSpeed > curSpeed) {
+      existing.backhaulSpeedMbps = nextSpeed;
+      existing.backhaulType = entry.backhaulType;
+    }
+  }
+  return result;
+}
+
 /**
  * Parses Netgear Orbi `/usr/sbin/satelliteinfo wifi` output.
  * Supports JSON arrays/objects emitted by stock/Voxel Orbi firmware as well as
@@ -437,7 +474,7 @@ export function parseSatelliteInfoWifi(raw: string): SatelliteInfoEntry[] {
           if (norm) entries.push(norm);
         }
       }
-      if (entries.length > 0) return entries;
+      if (entries.length > 0) return deduplicateSatelliteInfoEntries(entries);
     } catch {
       // Fall through to line-by-line parser
     }
@@ -472,7 +509,7 @@ export function parseSatelliteInfoWifi(raw: string): SatelliteInfoEntry[] {
   }
   flushCurrent();
 
-  return entries;
+  return deduplicateSatelliteInfoEntries(entries);
 }
 
 function decodeProcRouteGatewayHex(hex: string): string | undefined {

@@ -8,11 +8,17 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  Radio,
   RefreshCw,
   Terminal,
   Upload,
 } from 'lucide-react';
-import type { ProbeStatus } from '../types/telemetry';
+import type {
+  BandwidthUnit,
+  ProbeStatus,
+  PublicSatelliteConfig,
+  SatelliteTelemetry,
+} from '../types/telemetry';
 import {
   generateBusyBoxAshProbe,
   generateCProbeSource,
@@ -22,6 +28,13 @@ import {
   getCanonicalProbeScriptInfo,
 } from '../lib/probeTemplates';
 import { TechTerm } from './TechTerm';
+import {
+  SatelliteManager,
+  type SatelliteSavePayload,
+  type SatelliteTestResponse,
+} from './SatelliteManager';
+
+export type RoutersSection = 'agent' | 'satellites';
 
 type ArtifactTab = 'python' | 'ash' | 'c' | 'init' | 'docker';
 
@@ -84,6 +97,14 @@ interface SetupViewProps {
   probeAutoUpdate?: boolean;
   onToggleAutoUpdate?: (enabled: boolean) => Promise<void>;
   onTriggerProbeUpdate?: () => Promise<{ ok: boolean; error?: string; code?: string }>;
+  activeSection?: RoutersSection;
+  onChangeSection?: (section: RoutersSection) => void;
+  satellites?: SatelliteTelemetry[];
+  satelliteConfigs?: PublicSatelliteConfig[];
+  unit?: BandwidthUnit;
+  onSaveSatellite?: (payload: SatelliteSavePayload) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteSatellite?: (id: string) => Promise<void>;
+  onTestSatellite?: (payload: SatelliteSavePayload) => Promise<SatelliteTestResponse>;
 }
 
 async function copyTextReliable(text: string): Promise<boolean> {
@@ -135,7 +156,21 @@ export function SetupView({
   probeAutoUpdate = true,
   onToggleAutoUpdate,
   onTriggerProbeUpdate,
+  activeSection,
+  onChangeSection,
+  satellites = [],
+  satelliteConfigs = [],
+  unit = 'Mbps',
+  onSaveSatellite,
+  onDeleteSatellite,
+  onTestSatellite,
 }: SetupViewProps) {
+  const [internalSection, setInternalSection] = useState<RoutersSection>('agent');
+  const currentSection = activeSection ?? internalSection;
+  const setSection = (sec: RoutersSection) => {
+    setInternalSection(sec);
+    onChangeSection?.(sec);
+  };
   const defaultHost =
     typeof window !== 'undefined' && window.location.hostname !== 'localhost'
       ? window.location.hostname
@@ -302,8 +337,83 @@ export function SetupView({
       ? 'Legacy (unversioned)'
       : 'Not connected';
 
+  const connectedNodeCount = Math.max(satellites.length, satelliteConfigs.length);
+  const showSatellitesTab = Boolean(onSaveSatellite && onDeleteSatellite && onTestSatellite);
+
   return (
     <div className="space-y-6">
+      {showSatellitesTab && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div
+            role="tablist"
+            aria-label="Routers and Agent sections"
+            className="inline-flex items-center p-1 rounded-xl border app-border app-surface"
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="routers-section-agent"
+              aria-selected={currentSection === 'agent'}
+              onClick={() => setSection('agent')}
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                currentSection === 'agent'
+                  ? 'app-nav-active font-semibold'
+                  : 'app-text-muted hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Main Router Agent</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="routers-section-satellites"
+              aria-selected={currentSection === 'satellites'}
+              onClick={() => setSection('satellites')}
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                currentSection === 'satellites'
+                  ? 'app-nav-active font-semibold'
+                  : 'app-text-muted hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Satellites &amp; APs ({connectedNodeCount})</span>
+            </button>
+          </div>
+          <p className="text-xs app-text-muted">
+            {currentSection === 'agent'
+              ? 'Manage the primary router telemetry script, auto-updates, and SSH deploy.'
+              : 'Manage Orbi satellites and OpenWrt access points via stateless SSH polling.'}
+          </p>
+        </div>
+      )}
+
+      {showSatellitesTab && currentSection === 'satellites' ? (
+        <section
+          data-testid="routers-satellites-panel"
+          className="app-surface border rounded-2xl p-5 space-y-4"
+        >
+          <div>
+            <h2 className="font-display text-base font-semibold">
+              Connected Routers, Satellites &amp; Access Points
+            </h2>
+            <p className="text-xs app-text-muted mt-1 max-w-2xl">
+              Add Orbi satellites or OpenWrt APs to poll per-port link negotiation rates, Wi-Fi
+              clients, and upstream hierarchy over stateless SSH. No files are written to any
+              connected node.
+            </p>
+          </div>
+          <SatelliteManager
+            configs={satelliteConfigs}
+            satellites={satellites}
+            unit={unit}
+            onSaveSatellite={onSaveSatellite!}
+            onDeleteSatellite={onDeleteSatellite!}
+            onTestSatellite={onTestSatellite!}
+          />
+        </section>
+      ) : (
+      <>
       {/* Router Script Version & Automatic Updates */}
       <section
         data-testid="probe-update-status-section"
@@ -833,6 +943,8 @@ chmod +x /opt/bin/orbi_probe.py
           <code>{currentContent}</code>
         </pre>
       </section>
+      </>
+      )}
     </div>
   );
 }

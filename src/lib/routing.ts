@@ -14,7 +14,7 @@ export const TAB_DISPLAY_NAMES: Record<NavTab, string> = {
   hosts: 'Devices',
   map: 'Network Map',
   alerts: 'Alerts',
-  setup: 'Agent',
+  setup: 'Routers & Agent',
   settings: 'Settings',
 };
 
@@ -46,7 +46,12 @@ export function parseRouteFromLocation(pathname: string, search = ''): AppRouteS
   if (cleanPath === '/alerts') {
     return { tab: 'alerts', devicesSubTab: 'list', query: '' };
   }
-  if (cleanPath === '/agent' || cleanPath === '/setup') {
+  if (
+    cleanPath === '/routers' ||
+    cleanPath === '/routers-and-agent' ||
+    cleanPath === '/agent' ||
+    cleanPath === '/setup'
+  ) {
     return { tab: 'setup', devicesSubTab: 'list', query: '' };
   }
   if (cleanPath === '/settings') {
@@ -78,7 +83,7 @@ export function buildRouteUrl(
     case 'alerts':
       return '/alerts';
     case 'setup':
-      return '/agent';
+      return '/routers';
     case 'settings':
       return '/settings';
     default:

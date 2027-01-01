@@ -609,44 +609,135 @@ export class TrafficMonitorEngine {
     }
 
     // Merge authoritative Orbi `/usr/sbin/satelliteinfo wifi` entries reported by the main router
-    const matchedHosts = new Set<string>();
-    for (const sat of mergedById.values()) {
-      const info = this.routerSatelliteInfo.find(
-        (entry) => entry.ip && entry.ip === sat.host
-      );
-      if (info) {
-        matchedHosts.add(info.ip!);
-        const prevBackhaulType = sat.backhaulType;
-        sat.backhaulType = info.backhaulType;
-        const infoSpeed =
-          info.backhaulSpeedMbps && info.backhaulSpeedMbps > 0 ? info.backhaulSpeedMbps : 0;
-        if (prevBackhaulType !== info.backhaulType) {
-          // Never carry an Ethernet negotiation rate over to Wi-Fi (or vice versa)
-          if (info.backhaulType === 'ethernet') {
-            const backhaulPort =
-              sat.ports.find((p) => p.role === 'backhaul' && p.linkUp && p.speedMbps > 0) ||
-              sat.ports.find((p) => p.linkUp && p.speedMbps > 0);
-            sat.backhaulSpeedMbps = backhaulPort?.speedMbps || infoSpeed;
-          } else {
-            sat.backhaulSpeedMbps = infoSpeed;
-          }
-        } else if (infoSpeed > 0) {
-          if (info.backhaulType === 'wifi') {
-            sat.backhaulSpeedMbps = Math.max(sat.backhaulSpeedMbps || 0, infoSpeed);
-          } else if (sat.backhaulSpeedMbps <= 0) {
-            sat.backhaulSpeedMbps = infoSpeed;
-          }
-        }
-        if (info.signalDbm !== undefined) sat.backhaulSignalDbm = info.signalDbm;
-        if (info.backhaulStatus) sat.backhaulStatus = info.backhaulStatus;
-        if (info.model && !sat.model) sat.model = info.model;
+    const satHostSet = new Set(
+      Array.from(mergedById.values())
+        .map((s) => s.host?.trim().toLowerCase())
+        .filter((h): h is string => Boolean(h))
+    );
+    const getSatMacSet = (sat: SatelliteTelemetry): Set<string> => {
+      const set = new Set<string>();
+      const add = (raw?: string) => {
+        if (!raw) return;
+        const m = normalizeMac(raw);
+        if (m && m !== '00:00:00:00:00:00') set.add(m);
+      };
+      add(sat.mac);
+      if (Array.isArray(sat.macs)) {
+        for (const m of sat.macs) add(m);
       }
+      if (sat.host) {
+        add(this.knownHostsCache.get(sat.host.trim())?.mac);
+      }
+      return set;
+    };
+
+    const matchInfoIndexForSat = (
+      sat: SatelliteTelemetry,
+      claimed: Set<number>
+    ): number => {
+      const hostLower = sat.host?.trim().toLowerCase() || '';
+      const satMacs = getSatMacSet(sat);
+      const satNameLower = sat.name?.trim().toLowerCase() || '';
+      const satModelLower = sat.model?.trim().toLowerCase() || '';
+
+      // 1. Exact IP match
+      if (hostLower) {
+        const ipIdx = this.routerSatelliteInfo.findIndex(
+          (e, i) => !claimed.has(i) && e.ip?.trim().toLowerCase() === hostLower
+        );
+        if (ipIdx >= 0) return ipIdx;
+      }
+
+      // 2. Exact MAC match (direct sat.mac/macs or ARP cache mapping sat.host -> mac)
+      if (satMacs.size > 0) {
+        const macIdx = this.routerSatelliteInfo.findIndex((e, i) => {
+          if (claimed.has(i)) return false;
+          const eMac = e.mac ? normalizeMac(e.mac) : '';
+          if (eMac && eMac !== '00:00:00:00:00:00' && satMacs.has(eMac)) return true;
+          const eIp = e.ip?.trim();
+          if (eIp) {
+            const arpMac = this.knownHostsCache.get(eIp)?.mac;
+            const normArpMac = arpMac ? normalizeMac(arpMac) : '';
+            if (normArpMac && normArpMac !== '00:00:00:00:00:00' && satMacs.has(normArpMac)) {
+              return true;
+            }
+          }
+          return false;
+        });
+        if (macIdx >= 0) return macIdx;
+      }
+
+      // 3. Exact normalized name or model match (only if entry IP doesn't belong to a different known satellite)
+      const nameOrModelIdx = this.routerSatelliteInfo.findIndex((e, i) => {
+        if (claimed.has(i)) return false;
+        const eIpLower = e.ip?.trim().toLowerCase() || '';
+        if (eIpLower && eIpLower !== hostLower && satHostSet.has(eIpLower)) return false;
+        const eNameLower = e.name?.trim().toLowerCase() || '';
+        const eModelLower = e.model?.trim().toLowerCase() || '';
+        if (satNameLower && eNameLower && satNameLower === eNameLower) return true;
+        if (satModelLower && eNameLower && satModelLower === eNameLower) return true;
+        if (satNameLower && eModelLower && satNameLower === eModelLower && !eIpLower) return true;
+        if (satModelLower && eModelLower && satModelLower === eModelLower && !eIpLower) return true;
+        return false;
+      });
+      return nameOrModelIdx;
+    };
+
+    const matchedInfoIndices = new Set<number>();
+    const matchedInfoIps = new Set<string>();
+    const matchedInfoMacs = new Set<string>();
+
+    for (const sat of mergedById.values()) {
+      const idx = matchInfoIndexForSat(sat, matchedInfoIndices);
+      if (idx < 0) continue;
+      const info = this.routerSatelliteInfo[idx];
+      matchedInfoIndices.add(idx);
+      if (info.ip) matchedInfoIps.add(info.ip.trim().toLowerCase());
+      if (info.mac) {
+        const m = normalizeMac(info.mac);
+        if (m && m !== '00:00:00:00:00:00') matchedInfoMacs.add(m);
+      }
+      if (!sat.mac && info.mac) {
+        const m = normalizeMac(info.mac);
+        if (m && m !== '00:00:00:00:00:00') sat.mac = m;
+      }
+      const prevBackhaulType = sat.backhaulType;
+      sat.backhaulType = info.backhaulType;
+      const infoSpeed =
+        info.backhaulSpeedMbps && info.backhaulSpeedMbps > 0 ? info.backhaulSpeedMbps : 0;
+      if (prevBackhaulType !== info.backhaulType) {
+        // Never carry an Ethernet negotiation rate over to Wi-Fi (or vice versa)
+        if (info.backhaulType === 'ethernet') {
+          const backhaulPort =
+            sat.ports.find((p) => p.role === 'backhaul' && p.linkUp && p.speedMbps > 0) ||
+            sat.ports.find((p) => p.linkUp && p.speedMbps > 0);
+          sat.backhaulSpeedMbps = backhaulPort?.speedMbps || infoSpeed;
+        } else {
+          sat.backhaulSpeedMbps = infoSpeed;
+        }
+      } else if (infoSpeed > 0) {
+        if (info.backhaulType === 'wifi') {
+          sat.backhaulSpeedMbps = Math.max(sat.backhaulSpeedMbps || 0, infoSpeed);
+        } else if (sat.backhaulSpeedMbps <= 0) {
+          sat.backhaulSpeedMbps = infoSpeed;
+        }
+      }
+      if (info.signalDbm !== undefined) sat.backhaulSignalDbm = info.signalDbm;
+      if (info.backhaulStatus) sat.backhaulStatus = info.backhaulStatus;
+      if (info.model && !sat.model) sat.model = info.model;
     }
 
     // Surface router-discovered Orbi satellites even when SSH polling is not yet configured
     for (let idx = 0; idx < this.routerSatelliteInfo.length; idx++) {
+      if (matchedInfoIndices.has(idx)) continue;
       const info = this.routerSatelliteInfo[idx];
-      if (info.ip && matchedHosts.has(info.ip)) continue;
+      const infoIpLower = info.ip?.trim().toLowerCase() || '';
+      const infoMac = info.mac ? normalizeMac(info.mac) : '';
+      if (infoIpLower && matchedInfoIps.has(infoIpLower)) continue;
+      if (infoMac && matchedInfoMacs.has(infoMac)) continue;
+      if (infoIpLower) matchedInfoIps.add(infoIpLower);
+      if (infoMac && infoMac !== '00:00:00:00:00:00') matchedInfoMacs.add(infoMac);
+
       const hostKey = info.ip || info.mac || `router-sat-${idx + 1}`;
       const synthId = `router-sat:${hostKey}`;
       if (mergedById.has(synthId)) continue;
@@ -654,6 +745,7 @@ export class TrafficMonitorEngine {
         id: synthId,
         name: info.name || info.model || `Orbi Satellite ${idx + 1}`,
         host: info.ip || info.mac || 'unknown',
+        ...(infoMac && infoMac !== '00:00:00:00:00:00' ? { mac: infoMac } : {}),
         model: info.model,
         connected: !info.backhaulStatus || !/disconnect|offline|down/i.test(info.backhaulStatus),
         source: 'router',
@@ -2881,8 +2973,13 @@ export class TrafficMonitorEngine {
     }
     for (const sat of allSatellites) {
       if (sat.host && this.isLanClientIp(sat.host)) {
-        const satInfo = this.routerSatelliteInfo.find((entry) => entry.ip === sat.host);
-        const satMac = satInfo?.mac ? normalizeMac(satInfo.mac) : '00:00:00:00:00:00';
+        const satInfo = this.routerSatelliteInfo.find(
+          (entry) =>
+            (entry.ip && entry.ip.trim().toLowerCase() === sat.host.trim().toLowerCase()) ||
+            (entry.mac && sat.mac && normalizeMac(entry.mac) === normalizeMac(sat.mac))
+        );
+        const rawSatMac = sat.mac || satInfo?.mac;
+        const satMac = rawSatMac ? normalizeMac(rawSatMac) : '00:00:00:00:00:00';
         const existingSatHost = this.knownHostsCache.get(sat.host);
         if (!existingSatHost) {
           this.knownHostsCache.set(sat.host, {

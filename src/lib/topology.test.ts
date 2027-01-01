@@ -1150,3 +1150,209 @@ test('buildTopologyGraph supports chained AP hierarchy and handles cycles safely
   assert.equal(cyclicGraph.nodes.find((n) => n.id === 'sat:sat-a')?.parentId, 'router');
   assert.equal(cyclicGraph.nodes.find((n) => n.id === 'sat:ap-b')?.parentId, 'router');
 });
+
+test('parseSatelliteInfoWifi deduplicates repeated entries sharing the same MAC or IP', () => {
+  const jsonDupes = JSON.stringify([
+    {
+      mac: 'AA:BB:CC:11:22:33',
+      ip: '192.168.1.3',
+      model: 'RBS50',
+      backhaul_type: '5G',
+      link_rate: '866 Mbps',
+    },
+    {
+      mac: 'aa:bb:cc:11:22:33',
+      name: 'Living Room Satellite',
+      backhaul_type: '5G',
+      backhaul_status: 'Good',
+      link_rate: '1733 Mbps',
+      rssi: '-49',
+    },
+    {
+      ip: '192.168.1.3',
+      backhaul_type: '5G',
+      rssi: '-47',
+    },
+  ]);
+
+  const parsedJson = parseSatelliteInfoWifi(jsonDupes);
+  assert.equal(parsedJson.length, 1);
+  assert.equal(parsedJson[0].mac, 'aa:bb:cc:11:22:33');
+  assert.equal(parsedJson[0].ip, '192.168.1.3');
+  assert.equal(parsedJson[0].name, 'Living Room Satellite');
+  assert.equal(parsedJson[0].model, 'RBS50');
+  assert.equal(parsedJson[0].backhaulSpeedMbps, 1733);
+  assert.equal(parsedJson[0].backhaulStatus, 'Good');
+
+  const textDupes = [
+    'mac: AA:BB:CC:44:55:66',
+    'ip: 192.168.1.4',
+    'backhaul_type: 5G',
+    'link_rate: 866 Mbps',
+    '',
+    'mac: aa:bb:cc:44:55:66',
+    'model: RBS50',
+    'backhaul_type: 5G',
+    'backhaul_status: Good',
+    'link_rate: 1733 Mbps',
+    'rssi: -52',
+  ].join('\n');
+  const parsedText = parseSatelliteInfoWifi(textDupes);
+  assert.equal(parsedText.length, 1);
+  assert.equal(parsedText[0].mac, 'aa:bb:cc:44:55:66');
+  assert.equal(parsedText[0].ip, '192.168.1.4');
+  assert.equal(parsedText[0].model, 'RBS50');
+  assert.equal(parsedText[0].backhaulSpeedMbps, 1733);
+});
+
+test('TrafficMonitorEngine deduplicates SSH satellites against satelliteinfo by MAC, ARP, and name without merging unrelated APs', () => {
+  const probeCfg: SatelliteConfig = {
+    id: 'sat-mac-test',
+    name: 'Den Satellite',
+    host: 'rbs50-den.lan',
+    port: 22,
+    username: 'root',
+    authMethod: 'password',
+    pollIntervalSec: 5,
+    enabled: true,
+  };
+  const probeOut = [
+    '===META===',
+    'HOST=RBS50-Den',
+    'UPTIME=12000.00 20000.00',
+    '===IFACES===',
+    'br0|up|1000|full|500000|200000|0|aa:bb:cc:11:22:33',
+    'eth0|up|1000|full|500000|200000|0|aa:bb:cc:11:22:34',
+  ].join('\n');
+  const probeRes = convertProbeToTelemetry(probeCfg, probeOut, null, 1_750_000_000_000);
+  assert.equal(probeRes.telemetry.mac, 'aa:bb:cc:11:22:33');
+  assert.ok(probeRes.telemetry.macs?.includes('aa:bb:cc:11:22:34'));
+
+  const engine = new TrafficMonitorEngine();
+  engine.setSimulatorEnabled(false);
+
+  const arpMatchedSat = {
+    id: 'sat-arp-test',
+    name: 'Bedroom Unit',
+    host: '192.168.1.80',
+    connected: true,
+    source: 'ssh' as const,
+    lastSeen: 1_750_000_000_000,
+    uptimeSec: 1000,
+    backhaulType: 'ethernet' as const,
+    backhaulIface: 'eth0',
+    backhaulSpeedMbps: 1000,
+    rxBps: 0,
+    txBps: 0,
+    rxBytes: 0,
+    txBytes: 0,
+    ports: [],
+    clients: [],
+  };
+  const nameMatchedSat = {
+    id: 'sat-name-test',
+    name: 'Kitchen Orbi',
+    host: 'kitchen.lan',
+    connected: true,
+    source: 'ssh' as const,
+    lastSeen: 1_750_000_000_000,
+    uptimeSec: 1000,
+    backhaulType: 'wifi' as const,
+    backhaulIface: 'ath2',
+    backhaulSpeedMbps: 866,
+    rxBps: 0,
+    txBps: 0,
+    rxBytes: 0,
+    txBytes: 0,
+    ports: [],
+    clients: [],
+  };
+  const openwrtAp = {
+    id: 'ap-openwrt-standalone',
+    name: 'Garage OpenWrt',
+    host: '192.168.1.20',
+    mac: 'de:ad:be:ef:00:20',
+    connected: true,
+    source: 'ssh' as const,
+    lastSeen: 1_750_000_000_000,
+    uptimeSec: 1000,
+    backhaulType: 'ethernet' as const,
+    backhaulIface: 'eth0',
+    backhaulSpeedMbps: 1000,
+    rxBps: 0,
+    txBps: 0,
+    rxBytes: 0,
+    txBytes: 0,
+    ports: [],
+    clients: [],
+  };
+
+  engine.setSshSatellites([probeRes.telemetry, arpMatchedSat, nameMatchedSat, openwrtAp]);
+
+  const { dashboard } = engine.ingest({
+    probeId: 'orbi-main',
+    timestamp: 1_750_000_000_000,
+    source: 'live',
+    iface: { iface: 'eth0', rxBytes: 200_000, txBytes: 50_000 },
+    arp: [
+      // Maps sat-arp-test's host (192.168.1.80) and satelliteinfo's IP (192.168.1.8) to the same MAC
+      { ip: '192.168.1.80', mac: 'aa:bb:cc:44:55:66', device: 'br0' },
+      { ip: '192.168.1.8', mac: 'aa:bb:cc:44:55:66', device: 'br0' },
+    ],
+    satelliteInfo: [
+      // Matches sat-mac-test by MAC (no IP provided)
+      {
+        mac: 'aa:bb:cc:11:22:33',
+        model: 'RBS50',
+        backhaulType: 'wifi',
+        backhaulStatus: 'Good',
+        backhaulSpeedMbps: 1733,
+      },
+      // Matches sat-arp-test via ARP IP <-> MAC
+      {
+        ip: '192.168.1.8',
+        mac: 'aa:bb:cc:44:55:66',
+        model: 'RBS50',
+        backhaulType: 'wifi',
+        backhaulStatus: 'Good',
+        backhaulSpeedMbps: 1200,
+      },
+      // Matches sat-name-test by exact normalized name
+      {
+        name: 'Kitchen Orbi',
+        ip: '192.168.1.9',
+        model: 'RBS50',
+        backhaulType: 'wifi',
+        backhaulStatus: 'Fair',
+        backhaulSpeedMbps: 1733,
+      },
+      // Truly unmatched Orbi satellite (must still surface as router-sat:192.168.1.99)
+      {
+        ip: '192.168.1.99',
+        mac: 'aa:bb:cc:99:99:99',
+        name: 'Attic Satellite',
+        model: 'RBS50',
+        backhaulType: 'wifi',
+        backhaulStatus: 'Good',
+        backhaulSpeedMbps: 866,
+      },
+    ],
+    flows: [],
+  });
+
+  const sats = dashboard.topology?.satellites || [];
+  const satIds = sats.map((s) => s.id).sort();
+  assert.deepEqual(satIds, [
+    'ap-openwrt-standalone',
+    'router-sat:192.168.1.99',
+    'sat-arp-test',
+    'sat-mac-test',
+    'sat-name-test',
+  ]);
+
+  // Verify backhaul telemetry was merged onto the matched SSH nodes
+  assert.equal(sats.find((s) => s.id === 'sat-mac-test')?.backhaulSpeedMbps, 1733);
+  assert.equal(sats.find((s) => s.id === 'sat-arp-test')?.backhaulSpeedMbps, 1200);
+  assert.equal(sats.find((s) => s.id === 'sat-name-test')?.backhaulSpeedMbps, 1733);
+  assert.equal(sats.find((s) => s.id === 'ap-openwrt-standalone')?.backhaulType, 'ethernet');
+});

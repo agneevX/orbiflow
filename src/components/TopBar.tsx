@@ -30,7 +30,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   hosts: 'Devices',
   map: 'Network Map',
   alerts: 'Alerts',
-  setup: 'Agent',
+  setup: 'Routers & Agent',
   settings: 'Settings',
 };
 

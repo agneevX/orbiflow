@@ -974,11 +974,20 @@ export function convertProbeToTelemetry(
     }
   }
 
+  const macList = Array.from(localSatelliteMacs)
+    .filter((m) => m && m !== '00:00:00:00:00:00')
+    .slice(0, 16);
+  const preferredBridgeMac =
+    parsed.interfaces.find((i) => /^(br0|br-lan|eth0)$/i.test(i.name) && i.mac && i.mac !== '00:00:00:00:00:00')?.mac;
+  const primaryMac = matchedSatInfo?.mac || preferredBridgeMac || macList[0];
+
   return {
     telemetry: {
       id: cfg.id,
       name: cfg.name,
       host: cfg.host,
+      ...(primaryMac ? { mac: primaryMac } : {}),
+      ...(macList.length > 0 ? { macs: macList } : {}),
       model: matchedSatInfo?.model || parsed.hostname || undefined,
       connected: true,
       source: 'ssh',

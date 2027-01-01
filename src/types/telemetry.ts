@@ -197,6 +197,8 @@ export interface SatelliteTelemetry {
   id: string;
   name: string;
   host: string;
+  mac?: string;
+  macs?: string[];
   model?: string;
   connected: boolean;
   source: 'ssh' | 'router' | 'simulator';

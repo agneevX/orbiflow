@@ -48,11 +48,6 @@ import {
   hasTangibleTraffic,
 } from '../lib/formatters';
 import { normalizeMac } from '../lib/deviceIdentity';
-import {
-  SatelliteManager,
-  type SatelliteSavePayload,
-  type SatelliteTestResponse,
-} from './SatelliteManager';
 
 interface TrafficMapViewProps {
   snapshot: DashboardSnapshot;
@@ -61,9 +56,7 @@ interface TrafficMapViewProps {
   paused: boolean;
   connectionsEnabled?: boolean;
   onInspectHostFlows: (host: HostSummary) => void;
-  onSaveSatellite: (payload: SatelliteSavePayload) => Promise<{ ok: boolean; error?: string }>;
-  onDeleteSatellite: (id: string) => Promise<void>;
-  onTestSatellite: (payload: SatelliteSavePayload) => Promise<SatelliteTestResponse>;
+  onManageRouters?: () => void;
 }
 
 type ConnectionFilter = 'all' | 'active' | 'wifi' | 'ethernet' | 'unknown';
@@ -289,9 +282,7 @@ export function TrafficMapView({
   paused,
   connectionsEnabled = true,
   onInspectHostFlows,
-  onSaveSatellite,
-  onDeleteSatellite,
-  onTestSatellite,
+  onManageRouters,
 }: TrafficMapViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [connFilter, setConnFilter] = useState<ConnectionFilter>('all');
@@ -299,7 +290,6 @@ export function TrafficMapView({
   const [sortMode, setSortMode] = useState<ClientSortMode>('ip');
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() => new Set());
   const [selection, setSelection] = useState<InspectorSelection | null>(null);
-  const [satelliteModalOpen, setSatelliteModalOpen] = useState(false);
 
   // 5-minute grace retention map keyed by IP so devices never flicker/vanish on brief poll gaps
   const retainedClientsRef = useRef<Map<string, MapClientEntry>>(new Map());
@@ -1180,15 +1170,17 @@ export function TrafficMapView({
           {allCollapsed ? 'Expand All' : 'Collapse All'}
         </button>
 
-        <button
-          type="button"
-          data-testid="manage-satellites-btn"
-          onClick={() => setSatelliteModalOpen(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border app-border app-input app-row-hover text-xs font-medium app-text-secondary whitespace-nowrap transition-colors"
-        >
-          <Radio className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
-          <span>Satellites ({satellites.length})</span>
-        </button>
+        {onManageRouters && (
+          <button
+            type="button"
+            data-testid="manage-satellites-btn"
+            onClick={onManageRouters}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border app-border app-input app-row-hover text-xs font-medium app-text-secondary whitespace-nowrap transition-colors"
+          >
+            <Radio className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
+            <span>Routers &amp; APs ({satellites.length})</span>
+          </button>
+        )}
       </div>
 
       {/* Native-Scale Top-to-Bottom Network Hierarchy */}
@@ -1720,56 +1712,6 @@ export function TrafficMapView({
             )}
           </div>
         </aside>
-      )}
-
-      {/* SSH Satellite Configuration Modal */}
-      {satelliteModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
-          onClick={() => setSatelliteModalOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Satellites and Access Points SSH Configuration"
-            data-testid="satellite-modal"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl border app-border app-surface shadow-2xl"
-          >
-            <div className="px-5 py-4 border-b app-border flex items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-sm font-semibold flex items-center gap-2">
-                  <Radio className="h-4 w-4 text-sky-500" aria-hidden="true" />
-                  <span>Satellites & Access Points (Stateless SSH)</span>
-                </h2>
-                <p className="text-xs app-text-muted mt-0.5">
-                  Configure upstream AP hierarchy, map physical ports (e.g. OpenWrt swconfig), and
-                  poll per-port link rates with zero files written.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSatelliteModalOpen(false)}
-                aria-label="Close satellite configuration modal"
-                className="p-1.5 rounded-lg app-text-muted app-row-hover"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="p-5">
-              <SatelliteManager
-                configs={topology.satelliteConfigs || []}
-                satellites={topology.satellites || []}
-                unit={unit}
-                onSaveSatellite={onSaveSatellite}
-                onDeleteSatellite={onDeleteSatellite}
-                onTestSatellite={onTestSatellite}
-                compact
-              />
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

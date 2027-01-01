@@ -9,9 +9,9 @@ import {
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  Router,
   Sliders,
   Sun,
-  Terminal,
   Waypoints,
   X,
 } from 'lucide-react';
@@ -80,7 +80,7 @@ const NAV_GROUPS: NavGroupDef[] = [
     label: 'System',
     items: [
       { id: 'alerts', label: 'Alerts', icon: Bell, featureKey: 'alerts' },
-      { id: 'setup', label: 'Agent', icon: Terminal, featureKey: 'agent' },
+      { id: 'setup', label: 'Routers & Agent', icon: Router, featureKey: 'agent' },
       { id: 'settings', label: 'Settings', icon: Sliders },
     ],
   },

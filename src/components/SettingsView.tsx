@@ -22,8 +22,6 @@ import type {
   DetectedSubnet,
   FeatureVisibility,
   PersistenceMode,
-  PublicSatelliteConfig,
-  SatelliteTelemetry,
   ServerConfig,
   ServerStats,
   TimeFormat,
@@ -37,11 +35,6 @@ import {
 } from '../lib/tablePreferences';
 import { sanitizeVlanConfigs, validateVlanCidr } from '../lib/vlanUtils';
 import { TechTerm } from './TechTerm';
-import {
-  SatelliteManager,
-  type SatelliteSavePayload,
-  type SatelliteTestResponse,
-} from './SatelliteManager';
 
 type SettingsSectionId = 'general' | 'dns' | 'network' | 'system';
 
@@ -61,14 +54,10 @@ interface SettingsViewProps {
   serverStats: ServerStats;
   detectedSubnets?: DetectedSubnet[];
   sampleHostIp?: string;
-  satellites: SatelliteTelemetry[];
-  satelliteConfigs: PublicSatelliteConfig[];
   unit: BandwidthUnit;
   onChangeUnit: (u: BandwidthUnit) => void;
   onSaveSettings: (cfg: Partial<ServerConfig>) => Promise<void>;
-  onSaveSatellite: (payload: SatelliteSavePayload) => Promise<{ ok: boolean; error?: string }>;
-  onDeleteSatellite: (id: string) => Promise<void>;
-  onTestSatellite: (payload: SatelliteSavePayload) => Promise<SatelliteTestResponse>;
+  onOpenRoutersTab?: (section: 'agent' | 'satellites') => void;
 }
 
 const SETTINGS_SECTIONS: Array<{
@@ -91,13 +80,13 @@ const SETTINGS_SECTIONS: Array<{
   },
   {
     id: 'network',
-    label: 'Network & Mesh',
-    subtitle: 'VLAN subnets, satellites, and OpenWrt APs',
+    label: 'VLANs & Subnets',
+    subtitle: 'Secondary subnets and VLAN labels',
     icon: Network,
   },
   {
     id: 'system',
-    label: 'Storage & Agent',
+    label: 'Storage & Security',
     subtitle: 'Agent token, traffic history cache, and config file',
     icon: Database,
   },
@@ -132,7 +121,11 @@ const FEATURE_ITEMS: Array<{ key: keyof FeatureVisibility; label: string; desc: 
     desc: 'Connected LAN devices table & custom aliases',
   },
   { key: 'alerts', label: 'Alerts', desc: 'Traffic alert rules, history & notifications' },
-  { key: 'agent', label: 'Agent', desc: 'Router probe script & SSH installer page' },
+  {
+    key: 'agent',
+    label: 'Routers & Agent',
+    desc: 'Main router agent script, SSH deploy, satellites & APs',
+  },
 ];
 
 const DNS_METHOD_LABELS: Record<LanDnsTestResult['method'], string> = {
@@ -178,20 +171,15 @@ export function SettingsView({
   serverStats,
   detectedSubnets = [],
   sampleHostIp,
-  satellites,
-  satelliteConfigs,
   unit,
   onChangeUnit,
   onSaveSettings,
-  onSaveSatellite,
-  onDeleteSatellite,
-  onTestSatellite,
+  onOpenRoutersTab,
 }: SettingsViewProps) {
   const [activeSection, setActiveSection] = useState<SettingsSectionId>('general');
 
   // Form-backed server settings state
   const [probeToken, setProbeToken] = useState(serverConfig.probeToken || '');
-  const [probeAutoUpdate, setProbeAutoUpdate] = useState(serverConfig.probeAutoUpdate !== false);
   const [showToken, setShowToken] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [persistenceMode, setPersistenceMode] = useState<PersistenceMode>(
@@ -248,7 +236,6 @@ export function SettingsView({
   // Serialize server-side config fields so periodic 3s telemetry ticks never undo unsaved edits
   const serverConfigSignature = JSON.stringify({
     probeToken: serverConfig.probeToken || '',
-    probeAutoUpdate: serverConfig.probeAutoUpdate !== false,
     persistenceMode: serverConfig.persistenceMode,
     cacheDir: serverConfig.cacheDir || '/config/cache',
     inferDeviceNames: serverConfig.inferDeviceNames !== false,
@@ -268,7 +255,6 @@ export function SettingsView({
     if (serverConfigSignature === lastSyncedSigRef.current) return;
     lastSyncedSigRef.current = serverConfigSignature;
     setProbeToken(serverConfig.probeToken || '');
-    setProbeAutoUpdate(serverConfig.probeAutoUpdate !== false);
     setPersistenceMode(serverConfig.persistenceMode);
     setCacheDir(serverConfig.cacheDir || '/config/cache');
     setInferDeviceNames(serverConfig.inferDeviceNames !== false);
@@ -287,7 +273,6 @@ export function SettingsView({
     () =>
       JSON.stringify({
         probeToken,
-        probeAutoUpdate,
         persistenceMode,
         cacheDir,
         inferDeviceNames,
@@ -303,7 +288,6 @@ export function SettingsView({
       }),
     [
       probeToken,
-      probeAutoUpdate,
       persistenceMode,
       cacheDir,
       inferDeviceNames,
@@ -323,7 +307,6 @@ export function SettingsView({
 
   const handleResetChanges = () => {
     setProbeToken(serverConfig.probeToken || '');
-    setProbeAutoUpdate(serverConfig.probeAutoUpdate !== false);
     setPersistenceMode(serverConfig.persistenceMode);
     setCacheDir(serverConfig.cacheDir || '/config/cache');
     setInferDeviceNames(serverConfig.inferDeviceNames !== false);
@@ -377,7 +360,6 @@ export function SettingsView({
     try {
       await onSaveSettings({
         probeToken: probeToken.trim() || serverConfig.probeToken,
-        probeAutoUpdate,
         persistenceMode,
         cacheDir: cacheDir.trim() || '/config/cache',
         inferDeviceNames,
@@ -1129,7 +1111,7 @@ export function SettingsView({
                       <p className="text-xs app-text-muted mt-0.5">
                         Authenticates snapshots sent via{' '}
                         <span className="font-mono app-text-secondary">X-Probe-Token</span> and
-                        syncs with scripts in the Agent tab.
+                        syncs with scripts in the Routers &amp; Agent tab.
                       </p>
                     </div>
                     <button
@@ -1181,25 +1163,25 @@ export function SettingsView({
                   </div>
                 </div>
 
-                {/* Automatic Router Script Updates */}
-                <div className="px-5 sm:px-6 py-5">
-                  <label className="flex items-start justify-between gap-4 cursor-pointer">
+                {/* Router Script & Auto-Updates moved to Routers & Agent */}
+                {onOpenRoutersTab && (
+                  <div className="px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-sm font-medium">Automatic Router Script Updates</div>
-                      <p className="text-xs app-text-muted mt-0.5 leading-relaxed">
-                        Automatically detect when the connected router agent is running an older
-                        script and push verified updates over the live WebSocket connection.
+                      <div className="text-sm font-medium">Router Agent Script &amp; Updates</div>
+                      <p className="text-xs app-text-muted mt-0.5">
+                        Automatic script updates, version status, and SSH deployment live in
+                        Routers &amp; Agent.
                       </p>
                     </div>
-                    <input
-                      type="checkbox"
-                      data-testid="probe-auto-update-toggle"
-                      checked={probeAutoUpdate}
-                      onChange={(e) => setProbeAutoUpdate(e.target.checked)}
-                      className="mt-1 h-4 w-4 rounded text-sky-500 focus:ring-sky-500 shrink-0"
-                    />
-                  </label>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenRoutersTab('agent')}
+                      className="px-3.5 py-1.5 rounded-xl border app-border app-row-hover text-xs font-medium whitespace-nowrap shrink-0"
+                    >
+                      Open Routers &amp; Agent
+                    </button>
+                  </div>
+                )}
 
                 {/* Traffic History Storage */}
                 <div className="px-5 sm:px-6 py-5 space-y-4">
@@ -1542,18 +1524,24 @@ export function SettingsView({
               </form>
             </div>
 
-            {/* Satellites & Access Points (Stateless SSH) */}
-            <div className="px-5 sm:px-6 py-5 space-y-3">
-              <h3 className="text-sm font-medium">Satellites & Access Points (Stateless SSH)</h3>
-              <SatelliteManager
-                configs={satelliteConfigs}
-                satellites={satellites}
-                unit={unit}
-                onSaveSatellite={onSaveSatellite}
-                onDeleteSatellite={onDeleteSatellite}
-                onTestSatellite={onTestSatellite}
-              />
-            </div>
+            {onOpenRoutersTab && (
+              <div className="px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">Satellites &amp; Access Points</div>
+                  <p className="text-xs app-text-muted mt-0.5">
+                    Configure Orbi satellites, OpenWrt APs, upstream hierarchy, and switch ports in
+                    Routers &amp; Agent.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenRoutersTab('satellites')}
+                  className="px-3.5 py-1.5 rounded-xl border app-border app-row-hover text-xs font-medium whitespace-nowrap shrink-0"
+                >
+                  Manage Satellites &amp; APs
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
