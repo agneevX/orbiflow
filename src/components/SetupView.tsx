@@ -347,7 +347,7 @@ export function SetupView({
           <div
             role="tablist"
             aria-label="Routers and Agent sections"
-            className="inline-flex items-center p-1 rounded-xl border app-border app-surface"
+            className="inline-flex items-center p-0.5 rounded-lg border app-border app-surface"
           >
             <button
               type="button"
@@ -355,7 +355,7 @@ export function SetupView({
               data-testid="routers-section-agent"
               aria-selected={currentSection === 'agent'}
               onClick={() => setSection('agent')}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                 currentSection === 'agent'
                   ? 'app-nav-active font-semibold'
                   : 'app-text-muted hover:text-[var(--text-primary)]'
@@ -370,7 +370,7 @@ export function SetupView({
               data-testid="routers-section-satellites"
               aria-selected={currentSection === 'satellites'}
               onClick={() => setSection('satellites')}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                 currentSection === 'satellites'
                   ? 'app-nav-active font-semibold'
                   : 'app-text-muted hover:text-[var(--text-primary)]'
@@ -391,7 +391,7 @@ export function SetupView({
       {showSatellitesTab && currentSection === 'satellites' ? (
         <section
           data-testid="routers-satellites-panel"
-          className="app-surface border rounded-2xl p-5 space-y-4"
+          className="app-surface border rounded-[18px] p-5 space-y-4"
         >
           <div>
             <h2 className="font-display text-base font-semibold">
@@ -417,7 +417,7 @@ export function SetupView({
       {/* Router Script Version & Automatic Updates */}
       <section
         data-testid="probe-update-status-section"
-        className="app-surface border rounded-2xl p-5 space-y-4"
+        className="app-surface border rounded-[18px] p-5 space-y-4"
       >
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div className="space-y-1 min-w-0">
@@ -487,7 +487,7 @@ export function SetupView({
                   disabled={togglingAutoUpdate}
                   checked={probeAutoUpdate}
                   onChange={(e) => void handleToggleAutoUpdate(e.target.checked)}
-                  className="h-4 w-4 rounded text-sky-500 focus:ring-sky-500"
+                  className="h-4 w-4 rounded text-sky-500 focus:ring-[var(--border-focus)]"
                 />
                 <span>Auto-update</span>
               </label>
@@ -528,7 +528,7 @@ export function SetupView({
       </section>
 
       {/* Architecture & Config Form */}
-      <section className="app-surface border rounded-2xl p-5 space-y-5">
+      <section className="app-surface border rounded-[18px] p-5 space-y-5">
         <div>
           <h2 className="font-display text-base font-semibold">Router Agent Configuration</h2>
           <p className="text-xs app-text-muted mt-1 max-w-2xl">
@@ -554,7 +554,7 @@ export function SetupView({
               type="text"
               value={serverHost}
               onChange={(e) => setServerHost(e.target.value)}
-              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
             />
           </div>
           <div>
@@ -566,7 +566,7 @@ export function SetupView({
               type="text"
               value={serverPort}
               onChange={(e) => setServerPort(e.target.value)}
-              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
             />
           </div>
           <div>
@@ -581,7 +581,7 @@ export function SetupView({
               type="text"
               value={iface}
               onChange={(e) => setIface(e.target.value)}
-              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
             />
           </div>
           <div>
@@ -595,7 +595,7 @@ export function SetupView({
               max={60}
               value={intervalSec}
               onChange={(e) => setIntervalSec(e.target.value)}
-              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
             />
           </div>
           <div>
@@ -609,7 +609,7 @@ export function SetupView({
               value={dhcpLeasesPath}
               onChange={(e) => setDhcpLeasesPath(e.target.value)}
               placeholder="Auto-detect (/tmp/dhcp.leases)"
-              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
             />
           </div>
           <div>
@@ -622,7 +622,7 @@ export function SetupView({
               type="text"
               value={token}
               onChange={(e) => setToken(e.target.value)}
-              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+              className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
             />
           </div>
         </div>
@@ -632,7 +632,7 @@ export function SetupView({
       <section
         ref={sshSectionRef}
         data-testid="router-ssh-deploy-section"
-        className="app-surface border rounded-2xl p-5 space-y-4"
+        className="app-surface border rounded-[18px] p-5 space-y-4"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -665,7 +665,7 @@ export function SetupView({
                 onChange={(e) => setSshHost(e.target.value)}
                 placeholder="192.168.1.1"
                 required
-                className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
               />
             </div>
 
@@ -681,7 +681,7 @@ export function SetupView({
                 max={65535}
                 value={sshPort}
                 onChange={(e) => setSshPort(e.target.value)}
-                className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
               />
             </div>
 
@@ -697,7 +697,7 @@ export function SetupView({
                 onChange={(e) => setSshUsername(e.target.value)}
                 placeholder="root"
                 required
-                className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
               />
             </div>
 
@@ -713,7 +713,7 @@ export function SetupView({
                 onChange={(e) => setRemotePath(e.target.value)}
                 placeholder="/opt/bin/orbi_probe.py"
                 required
-                className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
               />
             </div>
           </div>
@@ -765,7 +765,7 @@ export function SetupView({
                     value={sshPassword}
                     onChange={(e) => setSshPassword(e.target.value)}
                     placeholder="Enter router SSH password"
-                    className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                    className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                   />
                 </div>
               ) : (
@@ -780,7 +780,7 @@ export function SetupView({
                     value={sshPrivateKey}
                     onChange={(e) => setSshPrivateKey(e.target.value)}
                     placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                    className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                    className="w-full app-input border rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                   />
                 </div>
               )}
@@ -794,7 +794,7 @@ export function SetupView({
                 data-testid="ssh-deploy-restart-checkbox"
                 checked={restartAfterUpdate}
                 onChange={(e) => setRestartAfterUpdate(e.target.checked)}
-                className="rounded border-slate-500 text-sky-500 focus:ring-sky-500"
+                className="rounded border-slate-500 text-sky-500 focus:ring-[var(--border-focus)]"
               />
               <span>Restart background router agent immediately after updating script</span>
             </label>
@@ -849,7 +849,7 @@ export function SetupView({
       </section>
 
       {/* Quick SSH Setup Steps */}
-      <section className="app-surface border rounded-2xl p-5">
+      <section className="app-surface border rounded-[18px] p-5">
         <div className="flex items-center gap-2 mb-3">
           <Terminal className="h-4 w-4 text-sky-500" aria-hidden="true" />
           <h2 className="font-display text-sm font-semibold">Router Quick-Start Commands</h2>
@@ -875,7 +875,7 @@ chmod +x /opt/bin/orbi_probe.py
       </section>
 
       {/* Artifact Code Viewer */}
-      <section className="app-surface border rounded-2xl overflow-hidden">
+      <section className="app-surface border rounded-[18px] overflow-hidden">
         <div className="px-5 py-3 border-b app-border flex flex-wrap items-center justify-between gap-3 app-sidebar">
           <div
             role="tablist"

@@ -160,3 +160,28 @@ test('selectFlowsForGraphView resolves hovered graph points and zoomed ranges ac
   assert.equal(ytAgg?.totalBps, 2_000_000);
   assert.equal(nfAgg?.totalBps, 2_000_000);
 });
+
+test('computeFlowDiagramLayout keeps svgHeight and per-column node heights constant across bps swings', () => {
+  const palette = { ribbonColors: ['#16a34a', '#2563eb', '#ea580c'], rxColor: '#16a34a' };
+  const sampleA = computeFlowDiagramLayout(
+    [
+      makeLink('192.168.1.10', 'MacBook Pro', 'YouTube', 50_000_000),
+      makeLink('192.168.1.20', 'Apple TV', 'Netflix', 100_000),
+    ],
+    palette
+  );
+  const sampleB = computeFlowDiagramLayout(
+    [
+      makeLink('192.168.1.10', 'MacBook Pro', 'YouTube', 100_000),
+      makeLink('192.168.1.20', 'Apple TV', 'Netflix', 50_000_000),
+    ],
+    palette
+  );
+
+  assert.equal(sampleA.svgHeight, sampleB.svgHeight);
+  assert.equal(sampleA.clientNodes[0].height, sampleA.clientNodes[1].height);
+  assert.equal(sampleA.clientNodes[0].height, sampleB.clientNodes[0].height);
+  assert.equal(sampleA.serviceNodes[0].height, sampleA.serviceNodes[1].height);
+  assert.equal(sampleA.serviceNodes[0].height, sampleB.serviceNodes[0].height);
+});
+

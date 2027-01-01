@@ -178,7 +178,7 @@ export function AlertsView({
         <form
           onSubmit={handleSubmitRules}
           data-testid="alert-rules-form"
-          className="xl:col-span-5 app-surface border rounded-2xl p-5 space-y-4"
+          className="xl:col-span-5 app-surface border rounded-[18px] p-5 space-y-4"
         >
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -212,7 +212,7 @@ export function AlertsView({
                       type="checkbox"
                       checked={rule.enabled}
                       onChange={() => handleToggleRule(rule.id)}
-                      className="h-4 w-4 rounded text-sky-500 focus:ring-sky-500 shrink-0"
+                      className="h-4 w-4 rounded text-sky-500 focus:ring-[var(--border-focus)] shrink-0"
                     />
                   </div>
 
@@ -234,7 +234,7 @@ export function AlertsView({
                         max={meta.max ?? 100000}
                         value={rule.threshold}
                         onChange={(e) => handleThresholdChange(rule, e.target.value)}
-                        className="w-24 app-input border rounded-xl px-2.5 py-1 text-xs font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                        className="w-24 app-input border rounded-lg px-2.5 py-1 text-xs font-mono tabular-nums focus:outline-none focus:border-[var(--border-focus)]"
                       />
                       <span className="text-xs font-mono app-text-muted">{meta.unit}</span>
                     </div>
@@ -248,7 +248,7 @@ export function AlertsView({
             <button
               type="submit"
               disabled={savingRules}
-              className="w-full py-2.5 px-4 rounded-xl app-btn-primary disabled:opacity-60 text-xs font-semibold transition-colors"
+              className="w-full py-2.5 px-4 rounded-lg app-btn-primary disabled:opacity-60 text-xs font-semibold transition-colors"
             >
               {savingRules ? 'Saving Rules...' : 'Save Alert Rules'}
             </button>
@@ -261,7 +261,7 @@ export function AlertsView({
           <form
             onSubmit={handleSubmitNotifications}
             data-testid="notification-channels-form"
-            className="app-surface border rounded-2xl p-5 space-y-5"
+            className="app-surface border rounded-[18px] p-5 space-y-5"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -302,7 +302,7 @@ export function AlertsView({
                         ntfy: { ...prev.ntfy, enabled: e.target.checked },
                       }))
                     }
-                    className="h-4 w-4 rounded text-sky-500 focus:ring-sky-500"
+                    className="h-4 w-4 rounded text-sky-500 focus:ring-[var(--border-focus)]"
                   />
                 </label>
               </div>
@@ -324,7 +324,7 @@ export function AlertsView({
                       }))
                     }
                     placeholder="https://ntfy.sh"
-                    className="w-full app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                    className="w-full app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                   />
                 </div>
                 <div className="space-y-1">
@@ -343,7 +343,7 @@ export function AlertsView({
                       }))
                     }
                     placeholder="my-orbiflow-alerts"
-                    className="w-full app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                    className="w-full app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                   />
                 </div>
                 <div className="space-y-1">
@@ -362,7 +362,7 @@ export function AlertsView({
                         }))
                       }
                       placeholder="tk_..."
-                      className="flex-1 min-w-0 app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                      className="flex-1 min-w-0 app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                     />
                     <button
                       type="button"
@@ -394,7 +394,7 @@ export function AlertsView({
                         },
                       }))
                     }
-                    className="w-full app-input border rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+                    className="w-full app-input border rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:border-[var(--border-focus)]"
                   >
                     <option value="low">Low</option>
                     <option value="default">Default</option>
@@ -450,7 +450,7 @@ export function AlertsView({
                         telegram: { ...prev.telegram, enabled: e.target.checked },
                       }))
                     }
-                    className="h-4 w-4 rounded text-sky-500 focus:ring-sky-500"
+                    className="h-4 w-4 rounded text-sky-500 focus:ring-[var(--border-focus)]"
                   />
                 </label>
               </div>
@@ -473,7 +473,7 @@ export function AlertsView({
                         }))
                       }
                       placeholder="123456:ABC-DEF..."
-                      className="flex-1 min-w-0 app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                      className="flex-1 min-w-0 app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                     />
                     <button
                       type="button"
@@ -507,7 +507,7 @@ export function AlertsView({
                       }))
                     }
                     placeholder="-1001234567890"
-                    className="w-full app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                    className="w-full app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                   />
                 </div>
               </div>
@@ -542,7 +542,7 @@ export function AlertsView({
                 type="submit"
                 data-testid="save-notifications-btn"
                 disabled={savingNotif}
-                className="px-4 py-2.5 rounded-xl app-btn-primary disabled:opacity-60 text-xs font-semibold transition-colors"
+                className="px-4 py-2.5 rounded-lg app-btn-primary disabled:opacity-60 text-xs font-semibold transition-colors"
               >
                 {savingNotif ? 'Saving Channels...' : 'Save Notification Channels'}
               </button>
@@ -550,7 +550,7 @@ export function AlertsView({
           </form>
 
           {/* Triggered Alert Events */}
-          <section className="app-surface border rounded-2xl overflow-hidden">
+          <section className="app-surface border rounded-[18px] overflow-hidden">
             <div className="px-5 py-4 border-b app-border flex items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-sm font-semibold">

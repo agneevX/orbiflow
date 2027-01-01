@@ -174,9 +174,9 @@ export function HostsView({
       return <ArrowUpDown className="h-3 w-3 opacity-45 shrink-0" aria-hidden="true" />;
     }
     return sortDir === 'desc' ? (
-      <ArrowDown className="h-3 w-3 text-sky-500 shrink-0" aria-hidden="true" />
+      <ArrowDown className="h-3 w-3 app-text-strong shrink-0" aria-hidden="true" />
     ) : (
-      <ArrowUp className="h-3 w-3 text-sky-500 shrink-0" aria-hidden="true" />
+      <ArrowUp className="h-3 w-3 app-text-strong shrink-0" aria-hidden="true" />
     );
   };
 
@@ -323,7 +323,7 @@ export function HostsView({
   return (
     <div className="space-y-4">
       {/* Search, Filter & Global Column Customizer */}
-      <div className="app-surface border rounded-2xl p-4 flex flex-wrap items-center gap-3">
+      <div className="app-surface border rounded-[18px] p-3.5 sm:p-4 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[200px]">
           <Search
             className="h-4 w-4 app-text-muted absolute left-3 top-1/2 -translate-y-1/2"
@@ -336,7 +336,7 @@ export function HostsView({
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Filter by device name, IP, MAC, vendor, or connection..."
             aria-label="Filter devices"
-            className="w-full app-input border rounded-xl pl-9 pr-3 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+            className="w-full app-input border rounded-[8px] pl-9 pr-3 py-1.5 text-xs focus:outline-none"
           />
         </div>
 
@@ -349,7 +349,7 @@ export function HostsView({
             data-testid="hosts-filter-select"
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value as HostTypeFilter)}
-            className="app-input border rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+            className="app-input border rounded-[8px] px-2.5 py-1.5 text-xs focus:outline-none"
           >
             <option value="ALL">All Devices</option>
             <option value="NAMED">Named (Custom / DNS / Service / DHCP)</option>
@@ -369,7 +369,7 @@ export function HostsView({
               data-testid="hosts-vlan-select"
               value={vlanFilter}
               onChange={(e) => setVlanFilter(e.target.value)}
-              className="app-input border rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+              className="app-input border rounded-[8px] px-2.5 py-1.5 text-xs focus:outline-none"
             >
               <option value="ALL">All Subnets</option>
               <option value="PRIMARY">Primary LAN</option>
@@ -388,7 +388,7 @@ export function HostsView({
             data-testid="show-idle-hosts-toggle"
             checked={showIdle}
             onChange={(e) => setShowIdle(e.target.checked)}
-            className="h-3.5 w-3.5 rounded text-sky-500 focus:ring-sky-500"
+            className="h-3.5 w-3.5 rounded"
           />
           <span>Show idle{idleCount > 0 ? ` (${idleCount})` : ''}</span>
         </label>
@@ -400,10 +400,10 @@ export function HostsView({
             data-testid="hosts-columns-btn"
             aria-expanded={columnsOpen}
             onClick={() => setColumnsOpen((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] border text-xs font-medium transition-colors whitespace-nowrap ${
               columnsOpen || isCustomized
-                ? 'border-sky-500/50 bg-sky-500/10 text-sky-500'
-                : 'app-border app-input app-row-hover app-text-secondary'
+                ? 'app-surface-muted app-border-frame app-text-strong font-semibold'
+                : 'app-border-frame app-input app-row-hover app-text-secondary'
             }`}
           >
             <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -413,7 +413,7 @@ export function HostsView({
           {columnsOpen && (
             <div
               data-testid="hosts-columns-popover"
-              className="absolute right-0 top-full mt-2 w-60 p-3.5 rounded-2xl border app-border app-surface shadow-xl z-30 space-y-3"
+              className="palette-panel absolute right-0 top-full mt-2 w-60 p-3.5 rounded-[14px] border app-border-frame app-floating-bar z-30 space-y-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div>
@@ -424,7 +424,7 @@ export function HostsView({
                   type="button"
                   data-testid="hosts-columns-reset"
                   onClick={resetColumnDefaults}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-500 hover:text-sky-400"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium app-text-secondary hover:text-[var(--text-primary)]"
                 >
                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
                   Reset
@@ -445,7 +445,7 @@ export function HostsView({
                       data-testid={`hosts-col-${item.key}`}
                       checked={localPrefs[item.key]}
                       onChange={() => togglePref(item.key)}
-                      className="h-3.5 w-3.5 rounded text-sky-500 focus:ring-sky-500"
+                      className="h-3.5 w-3.5 rounded"
                     />
                     <span>{item.label}</span>
                   </label>
@@ -466,7 +466,7 @@ export function HostsView({
                       data-testid={`hosts-col-${item.key}`}
                       checked={localPrefs[item.key]}
                       onChange={() => togglePref(item.key)}
-                      className="h-3.5 w-3.5 rounded text-sky-500 focus:ring-sky-500"
+                      className="h-3.5 w-3.5 rounded"
                     />
                     <span>{item.label}</span>
                   </label>
@@ -494,11 +494,11 @@ export function HostsView({
       </div>
 
       {/* Stable Devices Table with Globally Customizable Columns */}
-      <div className="app-surface border rounded-2xl overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="app-surface border rounded-[18px] overflow-hidden">
+        <div className="stable-scroll-table overflow-x-auto">
           <table className="w-full text-left border-collapse" data-testid="hosts-table">
-            <thead>
-              <tr className="border-b app-border text-[11px] font-medium app-text-muted app-sidebar">
+            <thead className="app-surface-subtle">
+              <tr className="border-b app-border-frame text-[11px] font-medium app-text-muted">
                 <th className="py-2.5 px-3 min-w-[200px]">
                   <button
                     type="button"
@@ -540,7 +540,7 @@ export function HostsView({
                   </th>
                 )}
                 {localPrefs.showConnections && (
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                  <th className="py-2.5 px-2 text-right whitespace-nowrap min-w-[4.25rem]">
                     <button
                       type="button"
                       data-testid="sort-hosts-flows"
@@ -553,7 +553,7 @@ export function HostsView({
                   </th>
                 )}
                 {localPrefs.showDownload && (
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                  <th className="py-2.5 px-2 text-right whitespace-nowrap min-w-[5.75rem]">
                     <button
                       type="button"
                       data-testid="sort-hosts-rx"
@@ -566,7 +566,7 @@ export function HostsView({
                   </th>
                 )}
                 {localPrefs.showUpload && (
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                  <th className="py-2.5 px-2 text-right whitespace-nowrap min-w-[5.75rem]">
                     <button
                       type="button"
                       data-testid="sort-hosts-tx"
@@ -579,7 +579,7 @@ export function HostsView({
                   </th>
                 )}
                 {localPrefs.showTotal && (
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">
+                  <th className="py-2.5 px-2 text-right whitespace-nowrap min-w-[5.25rem]">
                     <button
                       type="button"
                       data-testid="sort-hosts-total"
@@ -610,7 +610,7 @@ export function HostsView({
                       <button
                         type="button"
                         onClick={() => setShowIdle(true)}
-                        className="px-3.5 py-1.5 rounded-xl border app-border app-surface app-row-hover text-xs font-medium transition-colors"
+                        className="px-3.5 py-1.5 rounded-lg border app-border app-surface app-row-hover text-xs font-medium transition-colors"
                       >
                         Show {idleCount} Idle Devices
                       </button>
@@ -717,7 +717,7 @@ export function HostsView({
                               {host.deviceRole === 'satellite' && (
                                 <span
                                   data-testid={`host-role-satellite-${host.ip}`}
-                                  className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0 leading-4 rounded bg-sky-500/15 text-sky-500 shrink-0"
+                                  className="lx-pill lx-pill-blue !py-0 !px-1.5 !text-[10px] shrink-0"
                                 >
                                   <Radio className="h-2.5 w-2.5" aria-hidden="true" />
                                   Satellite
@@ -914,14 +914,14 @@ export function HostsView({
                       )}
 
                       {localPrefs.showConnections && (
-                        <td className="py-1.5 px-2 align-middle text-right font-medium tabular-nums whitespace-nowrap">
+                        <td className="py-1.5 px-2 align-middle text-right font-mono font-medium tabular-nums whitespace-nowrap">
                           {host.activeFlows}
                         </td>
                       )}
 
                       {localPrefs.showDownload && (
                         <td
-                          className="py-1.5 px-2 align-middle text-right font-medium whitespace-nowrap tabular-nums"
+                          className="py-1.5 px-2 align-middle text-right font-mono font-medium whitespace-nowrap tabular-nums"
                           style={{ color: theme.rxColor }}
                         >
                           {formatBandwidth(host.rxBps, unit)}
@@ -930,7 +930,7 @@ export function HostsView({
 
                       {localPrefs.showUpload && (
                         <td
-                          className="py-1.5 px-2 align-middle text-right font-medium whitespace-nowrap tabular-nums"
+                          className="py-1.5 px-2 align-middle text-right font-mono font-medium whitespace-nowrap tabular-nums"
                           style={{ color: theme.txColor }}
                         >
                           {formatBandwidth(host.txBps, unit)}
@@ -938,7 +938,7 @@ export function HostsView({
                       )}
 
                       {localPrefs.showTotal && (
-                        <td className="py-1.5 px-2 align-middle text-right font-medium whitespace-nowrap tabular-nums">
+                        <td className="py-1.5 px-2 align-middle text-right font-mono font-medium whitespace-nowrap tabular-nums">
                           {formatBytes(host.totalBytes)}
                         </td>
                       )}

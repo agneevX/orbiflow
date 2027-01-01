@@ -508,7 +508,7 @@ export function SatelliteManager({
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                 placeholder="Office OpenWrt AP"
-                className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+                className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-[var(--border-focus)]"
               />
             </div>
 
@@ -524,7 +524,7 @@ export function SatelliteManager({
                 value={form.host}
                 onChange={(e) => setForm((f) => ({ ...f, host: e.target.value }))}
                 placeholder="192.168.1.2"
-                className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
               />
             </div>
 
@@ -540,7 +540,7 @@ export function SatelliteManager({
                   value={form.username}
                   onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
                   placeholder="root"
-                  className="w-full app-surface border app-border rounded-lg px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                  className="w-full app-surface border app-border rounded-lg px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                 />
               </div>
               <div>
@@ -554,7 +554,7 @@ export function SatelliteManager({
                   max={65535}
                   value={form.port}
                   onChange={(e) => setForm((f) => ({ ...f, port: Number(e.target.value) || 22 }))}
-                  className="w-full app-surface border app-border rounded-lg px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                  className="w-full app-surface border app-border rounded-lg px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                 />
               </div>
             </div>
@@ -570,7 +570,7 @@ export function SatelliteManager({
                 data-testid="sat-parent-select"
                 value={form.parentId || 'router'}
                 onChange={(e) => setForm((f) => ({ ...f, parentId: e.target.value }))}
-                className="w-full app-surface border app-border rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+                className="w-full app-surface border app-border rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-[var(--border-focus)]"
               >
                 <option value="router">Main Router</option>
                 {upstreamOptions.map((ap) => (
@@ -592,7 +592,7 @@ export function SatelliteManager({
                 value={form.backhaulInterface}
                 onChange={(e) => setForm((f) => ({ ...f, backhaulInterface: e.target.value }))}
                 placeholder="Auto-detect (port1 / eth0)"
-                className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
               />
             </div>
 
@@ -612,7 +612,7 @@ export function SatelliteManager({
                     pollIntervalSec: Math.max(3, Number(e.target.value) || 5),
                   }))
                 }
-                className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
               />
             </div>
           </div>
@@ -656,7 +656,7 @@ export function SatelliteManager({
                     value={form.password}
                     onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
                     placeholder={editingId ? '•••••••• (unchanged)' : 'SSH password'}
-                    className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                    className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                   />
                 </>
               ) : (
@@ -671,7 +671,7 @@ export function SatelliteManager({
                     value={form.privateKey}
                     onChange={(e) => setForm((f) => ({ ...f, privateKey: e.target.value }))}
                     placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                    className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-[11px] font-mono focus:outline-none focus:border-sky-500"
+                    className="w-full app-surface border app-border rounded-lg px-3 py-1.5 text-[11px] font-mono focus:outline-none focus:border-[var(--border-focus)]"
                   />
                 </>
               )}
@@ -721,7 +721,7 @@ export function SatelliteManager({
                           type="checkbox"
                           checked={enabled}
                           onChange={() => handleTogglePort(p.id)}
-                          className="rounded text-sky-500 focus:ring-sky-500"
+                          className="rounded text-sky-500 focus:ring-[var(--border-focus)]"
                         />
                         <span className="font-mono font-semibold">{p.id}</span>
                       </label>
@@ -756,7 +756,7 @@ export function SatelliteManager({
                         onChange={(e) => handlePortLabelChange(p.id, e.target.value)}
                         placeholder="Label (e.g. LAN 1)"
                         maxLength={32}
-                        className="flex-1 min-w-[110px] app-input border app-border rounded px-2 py-1 text-[11px] focus:outline-none focus:border-sky-500"
+                        className="flex-1 min-w-[110px] app-input border app-border rounded px-2 py-1 text-[11px] focus:outline-none focus:border-[var(--border-focus)]"
                       />
 
                       <select
@@ -765,7 +765,7 @@ export function SatelliteManager({
                         onChange={(e) =>
                           handlePortRoleChange(p.id, e.target.value as SatellitePortRole)
                         }
-                        className="app-input border app-border rounded px-2 py-1 text-[11px] focus:outline-none focus:border-sky-500"
+                        className="app-input border app-border rounded px-2 py-1 text-[11px] focus:outline-none focus:border-[var(--border-focus)]"
                       >
                         <option value="lan">LAN</option>
                         <option value="backhaul">Backhaul</option>
@@ -801,7 +801,7 @@ export function SatelliteManager({
                   }
                 }}
                 placeholder="Add port manually (e.g. port1, port3, port5, lan1)"
-                className="flex-1 app-surface border app-border rounded-lg px-2.5 py-1 text-[11px] font-mono focus:outline-none focus:border-sky-500"
+                className="flex-1 app-surface border app-border rounded-lg px-2.5 py-1 text-[11px] font-mono focus:outline-none focus:border-[var(--border-focus)]"
               />
               <button
                 type="button"
@@ -838,7 +838,7 @@ export function SatelliteManager({
                 type="checkbox"
                 checked={form.enabled}
                 onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
-                className="rounded text-sky-500 focus:ring-sky-500"
+                className="rounded text-sky-500 focus:ring-[var(--border-focus)]"
               />
               <span>Enable live SSH polling</span>
             </label>

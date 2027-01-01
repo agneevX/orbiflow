@@ -55,7 +55,9 @@ export interface ResolvedGraphFlows {
 export const MAX_FLOW_DEVICES = 3;
 export const MAX_FLOW_DESTINATIONS = 5;
 export const MIN_LIVE_FLOW_BPS = MIN_TANGIBLE_BPS;
-export const FLOW_NODE_WIDTH = 180;
+export const FLOW_NODE_WIDTH = 192;
+export const FLOW_DIAGRAM_WIDTH = 860;
+export const FLOW_DIAGRAM_HEIGHT = 256;
 export const POINT_MATCH_TOLERANCE_MS = 6_000;
 
 export function isInternetFlowLink(link: ClientDestinationLink): boolean {
@@ -353,8 +355,8 @@ export function computeFlowDiagramLayout(
     svgHeight?: number;
   }
 ): FlowDiagramLayout {
-  const svgWidth = options.svgWidth ?? 860;
-  const svgHeight = options.svgHeight ?? 256;
+  const svgWidth = options.svgWidth ?? FLOW_DIAGRAM_WIDTH;
+  const svgHeight = options.svgHeight ?? FLOW_DIAGRAM_HEIGHT;
   const padY = 10;
   const gap = 8;
   const usableH = svgHeight - padY * 2;
@@ -444,31 +446,21 @@ export function computeFlowDiagramLayout(
 
   const distributeNodes = <T,>(
     items: Array<[string, T]>,
-    getWeight: (v: T) => number,
     getLabel: (k: string, v: T) => { label: string; sub: string; bps: number; bytes: number },
     x: number,
-    usePalette: boolean
+    usePalette: boolean,
+    preferredHeight: number
   ): PositionedFlowNode[] => {
     if (items.length === 0) return [];
     const count = items.length;
     const totalGap = gap * Math.max(0, count - 1);
     const avail = Math.max(44, usableH - totalGap);
-    const weights = items.map(([, v]) => Math.max(1, getWeight(v)));
-    const sumW = weights.reduce((a, b) => a + b, 0);
-
-    const minH = Math.min(36, Math.floor(avail / count));
-    const maxH = Math.min(68, Math.floor(avail - minH * (count - 1)));
-    const rawHeights = weights.map((w) => {
-      const proportional = (w / sumW) * avail;
-      return Math.max(minH, Math.min(maxH, proportional));
-    });
-    const sumRaw = rawHeights.reduce((a, b) => a + b, 0);
-    const scale = sumRaw > avail ? avail / sumRaw : 1;
-    const heights = rawHeights.map((h) => Math.max(26, Math.floor(h * scale)));
+    // Keep node heights uniform and independent of instantaneous bps so 3s live ticks
+    // never resize boxes or cause vertical jitter; ribbon thickness encodes bandwidth share.
+    const nodeH = Math.max(36, Math.min(preferredHeight, Math.floor(avail / count)));
 
     let cursorY = padY;
-    return items.map(([key, v], idx) => {
-      const h = heights[idx];
+    return items.map(([key, v]) => {
       const info = getLabel(key, v);
       const node: PositionedFlowNode = {
         id: key,
@@ -478,28 +470,28 @@ export function computeFlowDiagramLayout(
         bytes: info.bytes,
         x,
         y: cursorY,
-        height: h,
+        height: nodeH,
         color: usePalette ? pickStableRibbonColor(key, options.ribbonColors) : options.rxColor,
       };
-      cursorY += h + gap;
+      cursorY += nodeH + gap;
       return node;
     });
   };
 
   const clientNodes = distributeNodes(
     topClients,
-    (v) => Math.max(1, v.bps),
     (ip, v) => ({ label: v.name, sub: ip, bps: v.bps, bytes: v.bytes }),
     1,
-    true
+    true,
+    52
   );
 
   const serviceNodes = distributeNodes(
     topServices,
-    (v) => Math.max(1, v.bps),
     (srv, v) => ({ label: srv, sub: formatBytes(v.bytes), bps: v.bps, bytes: v.bytes }),
     svgWidth - (FLOW_NODE_WIDTH + 1),
-    false
+    false,
+    40
   );
 
   const centerColumn = (nodes: PositionedFlowNode[]) => {

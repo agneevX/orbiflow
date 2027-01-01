@@ -264,14 +264,14 @@ export function SpeedTestPanel({
     <section
       aria-label="Internet Speed Test"
       data-testid="speed-test-panel"
-      className="app-surface border rounded-2xl overflow-hidden"
+      className="app-surface border rounded-[18px] overflow-hidden"
     >
       {/* Compact Header & Action Strip */}
       <div className="px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 border-b app-border">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Gauge className="h-4 w-4 text-sky-500 shrink-0" aria-hidden="true" />
-            <h2 className="font-display text-sm font-semibold">Internet Speed Test</h2>
+            <Gauge className="h-4 w-4 app-text-secondary shrink-0" aria-hidden="true" />
+            <h2 className="font-display text-[14px] font-semibold">Internet Speed Test</h2>
           </div>
           <p
             data-testid="speed-test-subtitle"
@@ -308,7 +308,7 @@ export function SpeedTestPanel({
             role="group"
             aria-label="Speed test stream mode"
             data-testid="speed-test-mode-group"
-            className="inline-flex items-center h-8 app-input border rounded-xl p-0.5"
+            className="inline-flex items-center h-8 app-surface-subtle border app-border-frame rounded-[8px] p-0.5"
           >
             {MODE_OPTIONS.map((opt) => {
               const active = selectedMode === opt.value;
@@ -321,10 +321,10 @@ export function SpeedTestPanel({
                   disabled={isRunning}
                   data-testid={`speed-test-mode-${opt.value}`}
                   onClick={() => handleSelectMode(opt.value)}
-                  className={`h-full px-2.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap disabled:opacity-55 ${
+                  className={`h-full px-2.5 text-xs font-medium rounded-[6px] transition-colors whitespace-nowrap disabled:opacity-55 ${
                     active
-                      ? 'bg-sky-500/15 text-sky-500 font-semibold'
-                      : 'app-text-muted hover:text-current'
+                      ? 'app-surface border app-border-frame shadow-[var(--shadow-xs)] font-semibold'
+                      : 'app-text-muted border border-transparent hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {opt.label}
@@ -344,7 +344,7 @@ export function SpeedTestPanel({
               value={scheduleIntervalMin}
               disabled={pendingAction === 'schedule'}
               onChange={(e) => void handleScheduleChange(Number(e.target.value) || 0)}
-              className="h-8 appearance-none app-input border rounded-xl pl-8 pr-7 text-xs font-medium focus:outline-none focus:border-sky-500 cursor-pointer whitespace-nowrap"
+              className="h-8 appearance-none app-input border rounded-[8px] pl-8 pr-7 text-xs font-medium focus:outline-none cursor-pointer whitespace-nowrap"
             >
               {SCHEDULE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -364,7 +364,7 @@ export function SpeedTestPanel({
               data-testid="speed-test-history-toggle"
               aria-expanded={historyOpen}
               onClick={() => setHistoryOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border app-border app-row-hover text-xs font-medium whitespace-nowrap transition-colors tabular-nums"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border app-border app-row-hover text-xs font-medium whitespace-nowrap transition-colors tabular-nums"
             >
               <History className="h-3.5 w-3.5 app-text-muted" aria-hidden="true" />
               <span>History ({history.length})</span>
@@ -382,7 +382,7 @@ export function SpeedTestPanel({
               data-testid="speed-test-cancel-btn"
               disabled={pendingAction === 'cancel'}
               onClick={() => void handleCancel()}
-              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl border app-border app-row-hover text-xs font-semibold whitespace-nowrap transition-colors"
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg border app-border app-row-hover text-xs font-semibold whitespace-nowrap transition-colors"
             >
               {pendingAction === 'cancel' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -397,7 +397,7 @@ export function SpeedTestPanel({
               data-testid="speed-test-run-btn"
               disabled={pendingAction === 'run'}
               onClick={() => void handleRun()}
-              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl app-btn-primary disabled:opacity-60 text-xs font-semibold whitespace-nowrap transition-colors"
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg app-btn-primary disabled:opacity-60 text-xs font-semibold whitespace-nowrap transition-colors"
             >
               {pendingAction === 'run' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -431,9 +431,9 @@ export function SpeedTestPanel({
                     key={step.id}
                     className={`inline-flex items-center gap-1.5 font-medium ${
                       isActive
-                        ? 'text-sky-500'
+                        ? 'app-text-strong font-semibold'
                         : isDone
-                          ? 'text-emerald-500'
+                          ? 'text-emerald-600 dark:text-emerald-400'
                           : 'app-text-muted opacity-60'
                     }`}
                   >
@@ -483,10 +483,13 @@ export function SpeedTestPanel({
             </div>
           </div>
 
-          <div className="h-1.5 w-full rounded-full bg-sky-500/15 overflow-hidden">
+          <div className="h-[5px] w-full rounded-full app-bar-track overflow-hidden">
             <div
-              className="h-full bg-sky-500 rounded-full transition-all duration-200"
-              style={{ width: `${Math.max(4, status.progressPct)}%` }}
+              className="h-full rounded-full transition-all duration-200"
+              style={{
+                width: `${Math.max(4, status.progressPct)}%`,
+                backgroundColor: theme.rxColor,
+              }}
             />
           </div>
         </div>
@@ -506,7 +509,7 @@ export function SpeedTestPanel({
           <button
             type="button"
             onClick={() => void handleRun()}
-            className="text-xs font-semibold text-sky-500 hover:text-sky-400 whitespace-nowrap"
+            className="text-xs font-semibold app-text-strong hover:underline whitespace-nowrap"
           >
             Retry
           </button>
@@ -530,7 +533,7 @@ export function SpeedTestPanel({
             <div>
               <div
                 data-testid="speed-test-down-value"
-                className="font-display text-lg font-semibold tracking-tight tabular-nums"
+                className="font-display text-[20px] font-bold tracking-[-0.025em] tabular-nums"
               >
                 {formatMbpsReadout(latest.downloadMbps)}
               </div>
@@ -572,7 +575,7 @@ export function SpeedTestPanel({
             <div>
               <div
                 data-testid="speed-test-up-value"
-                className="font-display text-lg font-semibold tracking-tight tabular-nums"
+                className="font-display text-[20px] font-bold tracking-[-0.025em] tabular-nums"
               >
                 {formatMbpsReadout(latest.uploadMbps)}
               </div>
@@ -608,7 +611,7 @@ export function SpeedTestPanel({
             <div className="text-xs font-medium app-text-muted">Latency (Ping)</div>
             <div
               data-testid="speed-test-ping-value"
-              className="font-display text-lg font-semibold tracking-tight tabular-nums"
+              className="font-display text-[20px] font-bold tracking-[-0.025em] tabular-nums"
             >
               {latest.pingMs} ms
             </div>
@@ -620,7 +623,7 @@ export function SpeedTestPanel({
             <div className="text-xs font-medium app-text-muted">Jitter</div>
             <div
               data-testid="speed-test-jitter-value"
-              className="font-display text-lg font-semibold tracking-tight tabular-nums"
+              className="font-display text-[20px] font-bold tracking-[-0.025em] tabular-nums"
             >
               {latest.jitterMs} ms
             </div>
@@ -689,17 +692,17 @@ export function SpeedTestPanel({
               data-testid="speed-test-clear-history-btn"
               disabled={pendingAction === 'clear'}
               onClick={() => void handleClear()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border app-border app-row-hover text-xs font-medium whitespace-nowrap transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border app-border app-row-hover text-xs font-medium whitespace-nowrap transition-colors"
             >
               <Trash2 className="h-3 w-3 app-text-muted" aria-hidden="true" />
               <span>Clear History</span>
             </button>
           </div>
 
-          <div className="overflow-x-auto max-h-64">
+          <div className="stable-scroll-table overflow-x-auto max-h-64">
             <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b app-border text-[11px] app-text-muted">
+              <thead className="sticky top-0 z-10 app-surface-subtle">
+                <tr className="border-b app-border-frame text-[11px] app-text-muted">
                   <th className="py-2 px-4 sm:px-5 font-medium">Time</th>
                   <th className="py-2 px-3 font-medium">Mode</th>
                   <th className="py-2 px-3 font-medium">Download</th>

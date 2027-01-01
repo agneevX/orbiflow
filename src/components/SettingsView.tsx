@@ -36,7 +36,7 @@ import {
 import { sanitizeVlanConfigs, validateVlanCidr } from '../lib/vlanUtils';
 import { TechTerm } from './TechTerm';
 
-type SettingsSectionId = 'general' | 'dns' | 'network' | 'system';
+export type SettingsSectionId = 'general' | 'dns' | 'network' | 'system';
 
 interface LanDnsTestResult {
   ok: boolean;
@@ -55,6 +55,8 @@ interface SettingsViewProps {
   detectedSubnets?: DetectedSubnet[];
   sampleHostIp?: string;
   unit: BandwidthUnit;
+  activeSection?: SettingsSectionId;
+  onChangeSection?: (section: SettingsSectionId) => void;
   onChangeUnit: (u: BandwidthUnit) => void;
   onSaveSettings: (cfg: Partial<ServerConfig>) => Promise<void>;
   onOpenRoutersTab?: (section: 'agent' | 'satellites') => void;
@@ -172,11 +174,18 @@ export function SettingsView({
   detectedSubnets = [],
   sampleHostIp,
   unit,
+  activeSection: controlledSection,
+  onChangeSection,
   onChangeUnit,
   onSaveSettings,
   onOpenRoutersTab,
 }: SettingsViewProps) {
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>('general');
+  const [internalSection, setInternalSection] = useState<SettingsSectionId>('general');
+  const activeSection = controlledSection ?? internalSection;
+  const setActiveSection = (sec: SettingsSectionId) => {
+    setInternalSection(sec);
+    onChangeSection?.(sec);
+  };
 
   // Form-backed server settings state
   const [probeToken, setProbeToken] = useState(serverConfig.probeToken || '');
@@ -540,7 +549,7 @@ export function SettingsView({
               data-testid={`settings-nav-${sec.id}`}
               aria-current={isActive ? 'page' : undefined}
               onClick={() => setActiveSection(sec.id)}
-              className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs transition-colors whitespace-nowrap shrink-0 md:w-full text-left ${
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 md:w-full text-left ${
                 isActive
                   ? 'app-surface border app-border font-semibold'
                   : 'app-text-muted hover:opacity-100 app-row-hover border border-transparent font-medium'
@@ -557,7 +566,7 @@ export function SettingsView({
       </nav>
 
       {/* Main Single-Elevation Settings Surface */}
-      <div className="flex-1 min-w-0 w-full app-surface border rounded-2xl overflow-hidden">
+      <div className="flex-1 min-w-0 w-full app-surface border rounded-[18px] overflow-hidden">
         {/* Active Section Header */}
         <header className="px-5 sm:px-6 py-4 border-b app-border flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -589,7 +598,7 @@ export function SettingsView({
                   <div
                     role="group"
                     aria-label="Bandwidth speed unit"
-                    className="grid grid-cols-2 app-input border rounded-xl p-1 w-36 shrink-0"
+                    className="grid grid-cols-2 app-input border rounded-lg p-0.5 w-36 shrink-0"
                   >
                     {(['Mbps', 'MB/s'] as BandwidthUnit[]).map((u) => (
                       <button
@@ -598,7 +607,7 @@ export function SettingsView({
                         data-testid={`settings-speed-unit-${u === 'MB/s' ? 'mbs' : 'mbps'}`}
                         aria-pressed={unit === u}
                         onClick={() => onChangeUnit(u)}
-                        className={`py-1 text-xs font-mono font-medium rounded-lg transition-colors ${
+                        className={`py-1 text-xs font-mono font-medium rounded-md transition-colors ${
                           unit === u ? 'app-surface font-semibold' : 'app-text-muted'
                         }`}
                       >
@@ -619,7 +628,7 @@ export function SettingsView({
                   <div
                     role="group"
                     aria-label="Time display format"
-                    className="grid grid-cols-2 app-input border rounded-xl p-1 w-36 shrink-0"
+                    className="grid grid-cols-2 app-input border rounded-lg p-0.5 w-36 shrink-0"
                   >
                     {(['12h', '24h'] as TimeFormat[]).map((tf) => (
                       <button
@@ -628,7 +637,7 @@ export function SettingsView({
                         data-testid={`settings-time-format-${tf}`}
                         aria-pressed={timeFormat === tf}
                         onClick={() => setTimeFormat(tf)}
-                        className={`py-1 text-xs font-medium rounded-lg transition-colors ${
+                        className={`py-1 text-xs font-medium rounded-md transition-colors ${
                           timeFormat === tf ? 'app-surface font-semibold' : 'app-text-muted'
                         }`}
                       >
@@ -660,7 +669,7 @@ export function SettingsView({
                       onChange={(e) =>
                         setSpeedTestScheduleIntervalMin(Number(e.target.value) || 0)
                       }
-                      className="w-full h-9 appearance-none app-input border rounded-xl pl-3 pr-8 text-xs font-medium focus:outline-none focus:border-sky-500 cursor-pointer"
+                      className="w-full h-9 appearance-none app-input border rounded-xl pl-3 pr-8 text-xs font-medium focus:outline-none focus:border-[var(--border-focus)] cursor-pointer"
                     >
                       {SPEED_TEST_SCHEDULE_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -690,7 +699,7 @@ export function SettingsView({
                         type="button"
                         data-testid="feature-enable-all-btn"
                         onClick={() => setFeatureVisibility({ ...DEFAULT_FEATURE_VISIBILITY })}
-                        className="text-xs font-medium text-sky-500 hover:text-sky-400 transition-colors shrink-0"
+                        className="text-xs font-medium app-text-secondary hover:text-[var(--text-primary)] transition-colors shrink-0"
                       >
                         Enable all
                       </button>
@@ -719,7 +728,7 @@ export function SettingsView({
                               [item.key]: e.target.checked,
                             }))
                           }
-                          className="mt-0.5 h-4 w-4 rounded text-sky-500 focus:ring-sky-500 shrink-0"
+                          className="mt-0.5 h-4 w-4 rounded text-sky-500 focus:ring-[var(--border-focus)] shrink-0"
                         />
                       </label>
                     ))}
@@ -774,7 +783,7 @@ export function SettingsView({
                         data-testid="service-discovery-enabled-toggle"
                         checked={serviceDiscoveryEnabled}
                         onChange={(e) => setServiceDiscoveryEnabled(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded text-sky-500 focus:ring-sky-500 shrink-0"
+                        className="mt-0.5 h-4 w-4 rounded text-sky-500 focus:ring-[var(--border-focus)] shrink-0"
                       />
                     </div>
 
@@ -795,7 +804,7 @@ export function SettingsView({
                               onChange={(e) =>
                                 setServiceDiscoveryIntervalSec(Number(e.target.value) || 60)
                               }
-                              className="w-full h-9 appearance-none app-input border rounded-xl pl-3 pr-8 text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
+                              className="w-full h-9 appearance-none app-input border rounded-xl pl-3 pr-8 text-xs focus:outline-none focus:border-[var(--border-focus)] cursor-pointer"
                             >
                               {SERVICE_DISCOVERY_INTERVAL_OPTIONS.map((opt) => (
                                 <option key={opt.value} value={opt.value}>
@@ -858,7 +867,7 @@ export function SettingsView({
                       data-testid="infer-device-names-toggle"
                       checked={inferDeviceNames}
                       onChange={(e) => setInferDeviceNames(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded text-sky-500 focus:ring-sky-500 shrink-0"
+                      className="mt-0.5 h-4 w-4 rounded text-sky-500 focus:ring-[var(--border-focus)] shrink-0"
                     />
                   </label>
                 </div>
@@ -880,7 +889,7 @@ export function SettingsView({
                       data-testid="lan-dns-enabled-toggle"
                       checked={lanDnsEnabled}
                       onChange={(e) => setLanDnsEnabled(e.target.checked)}
-                      className="mt-1 h-4 w-4 rounded text-sky-500 focus:ring-sky-500 shrink-0"
+                      className="mt-1 h-4 w-4 rounded text-sky-500 focus:ring-[var(--border-focus)] shrink-0"
                     />
                   </div>
 
@@ -901,7 +910,7 @@ export function SettingsView({
                                 setLanDnsServer('');
                                 setLanDnsServerError('');
                               }}
-                              className="text-xs text-sky-500 hover:text-sky-400"
+                              className="text-xs app-text-secondary hover:text-[var(--text-primary)]"
                             >
                               Use container DNS
                             </button>
@@ -917,7 +926,7 @@ export function SettingsView({
                             if (lanDnsServerError) setLanDnsServerError('');
                           }}
                           placeholder="Container DNS default (or e.g. 192.168.1.1, 10.0.0.1, Pi-hole IP)"
-                          className="w-full app-input border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                          className="w-full app-input border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                         />
                         {lanDnsServerError ? (
                           <p role="alert" className="text-xs text-rose-500 font-medium">
@@ -939,7 +948,7 @@ export function SettingsView({
                           data-testid="strip-lan-domain-toggle"
                           checked={stripLanDomain}
                           onChange={(e) => setStripLanDomain(e.target.checked)}
-                          className="h-3.5 w-3.5 rounded text-sky-500 focus:ring-sky-500"
+                          className="h-3.5 w-3.5 rounded text-sky-500 focus:ring-[var(--border-focus)]"
                         />
                         <span className="app-text-secondary">
                           Strip local domain suffix (show <span className="font-mono">nas</span>{' '}
@@ -975,7 +984,7 @@ export function SettingsView({
                               }
                             }}
                             placeholder="192.168.1.1"
-                            className="flex-1 min-w-0 app-input border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                            className="flex-1 min-w-0 app-input border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                           />
                           <button
                             type="button"
@@ -1070,7 +1079,7 @@ export function SettingsView({
                             setRdnsServer('');
                             setRdnsServerError('');
                           }}
-                          className="text-xs text-sky-500 hover:text-sky-400"
+                          className="text-xs app-text-secondary hover:text-[var(--text-primary)]"
                         >
                           Use container DNS
                         </button>
@@ -1086,7 +1095,7 @@ export function SettingsView({
                         if (rdnsServerError) setRdnsServerError('');
                       }}
                       placeholder="Container DNS default (e.g. 1.1.1.1, 8.8.8.8, or 9.9.9.9)"
-                      className="w-full app-input border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                      className="w-full app-input border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                     />
                     {rdnsServerError && (
                       <p role="alert" className="text-xs text-rose-500 font-medium">
@@ -1118,7 +1127,7 @@ export function SettingsView({
                       type="button"
                       data-testid="regenerate-token-btn"
                       onClick={handleGenerateToken}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-sky-500 hover:text-sky-400 transition-colors shrink-0"
+                      className="inline-flex items-center gap-1 text-xs font-medium app-text-secondary hover:text-[var(--text-primary)] transition-colors shrink-0"
                     >
                       <RefreshCw className="h-3 w-3" aria-hidden="true" />
                       <span>Regenerate</span>
@@ -1132,7 +1141,7 @@ export function SettingsView({
                       value={probeToken}
                       onChange={(e) => setProbeToken(e.target.value)}
                       placeholder="Auto-generated random token"
-                      className="flex-1 min-w-0 app-input border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                      className="flex-1 min-w-0 app-input border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                     />
                     <button
                       type="button"
@@ -1245,7 +1254,7 @@ export function SettingsView({
                         <button
                           type="button"
                           onClick={() => setCacheDir('/config/cache')}
-                          className="text-xs text-sky-500 hover:text-sky-400"
+                          className="text-xs app-text-secondary hover:text-[var(--text-primary)]"
                         >
                           Reset to /config/cache
                         </button>
@@ -1258,7 +1267,7 @@ export function SettingsView({
                       value={cacheDir}
                       onChange={(e) => setCacheDir(e.target.value)}
                       placeholder="/config/cache"
-                      className="w-full app-input border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:border-sky-500"
+                      className="w-full app-input border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono app-text-muted tabular-nums">
                       <span>
@@ -1389,7 +1398,7 @@ export function SettingsView({
                                   sub.vlanId !== undefined ? `VLAN ${sub.vlanId}` : 'Docker VLAN'
                                 );
                               }}
-                              className="text-xs font-medium text-sky-500 hover:text-sky-400 shrink-0"
+                              className="text-xs font-medium app-text-secondary hover:text-[var(--text-primary)] shrink-0"
                             >
                               Name
                             </button>
@@ -1457,7 +1466,7 @@ export function SettingsView({
                         if (vlanError) setVlanError('');
                       }}
                       placeholder="e.g. Docker Containers"
-                      className="w-full app-input border rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+                      className="w-full app-input border rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:border-[var(--border-focus)]"
                     />
                   </div>
                   <div className="sm:col-span-4">
@@ -1477,7 +1486,7 @@ export function SettingsView({
                         if (vlanError) setVlanError('');
                       }}
                       placeholder="e.g. 10.0.1.0/24"
-                      className="w-full app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                      className="w-full app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                     />
                   </div>
                   <div className="sm:col-span-3">
@@ -1499,7 +1508,7 @@ export function SettingsView({
                         if (vlanError) setVlanError('');
                       }}
                       placeholder="10"
-                      className="w-full app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-sky-500"
+                      className="w-full app-input border rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none focus:border-[var(--border-focus)]"
                     />
                   </div>
                 </div>

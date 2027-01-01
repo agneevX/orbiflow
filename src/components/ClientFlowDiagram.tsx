@@ -3,6 +3,7 @@ import type { BandwidthUnit, ClientDestinationLink } from '../types/telemetry';
 import type { ThemePalette } from '../lib/themes';
 import { formatBandwidth, formatBytes } from '../lib/formatters';
 import {
+  FLOW_DIAGRAM_HEIGHT,
   FLOW_NODE_WIDTH,
   computeFlowDiagramLayout,
 } from '../lib/flowDiagramLayout';
@@ -35,6 +36,7 @@ export function ClientFlowDiagram({
       computeFlowDiagramLayout(links, {
         ribbonColors: theme.ribbonColors,
         rxColor: theme.rxColor,
+        svgHeight: FLOW_DIAGRAM_HEIGHT,
       }),
     [links, theme]
   );
@@ -44,18 +46,26 @@ export function ClientFlowDiagram({
     return layout.ribbons.find((r) => r.key === hoveredLinkKey)?.link || null;
   }, [hoveredLinkKey, layout.ribbons]);
 
+  const maxNodeBps = useMemo(() => {
+    return Math.max(1, ...layout.clientNodes.map((n) => n.bps));
+  }, [layout.clientNodes]);
+
   if (layout.clientNodes.length === 0 || layout.serviceNodes.length === 0) {
     return (
       <div
         data-testid="client-flow-empty"
         data-sample-ts={sampleTimestamp}
         data-flow-mode={mode}
-        className="py-8 text-center text-xs app-text-muted space-y-1.5"
+        style={{ height: `${FLOW_DIAGRAM_HEIGHT}px` }}
+        className="w-full rounded-[12px] border border-dashed app-border-frame app-surface-subtle flex items-center justify-center px-6 text-center text-xs app-text-muted"
       >
-        <div>{emptyMessage}</div>
+        <div className="max-w-md leading-relaxed">{emptyMessage}</div>
       </div>
     );
   }
+
+  const labelFill = theme.isDark ? '#f4f4f6' : '#111827';
+  const trackFill = theme.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(17, 24, 39, 0.05)';
 
   return (
     <div
@@ -66,19 +76,26 @@ export function ClientFlowDiagram({
       data-flow-mode={mode}
       data-client-count={layout.clientNodes.length}
       data-ribbon-count={layout.ribbons.length}
+      style={{ height: `${FLOW_DIAGRAM_HEIGHT}px` }}
     >
       {activeLink && (
-        <div className="pointer-events-none absolute right-2 top-1 z-10 px-2.5 py-1 rounded-lg border app-border app-floating-bar shadow text-[11px] tabular-nums app-text-secondary">
-          {activeLink.clientName} → {activeLink.service} ·{' '}
-          {formatBandwidth(activeLink.totalBps, unit)} · {formatBytes(activeLink.totalBytes)} (
-          {activeLink.flowCount} conn)
+        <div className="pointer-events-none absolute right-2 top-1 z-10 px-2.5 py-1 rounded-[8px] border app-border-frame app-floating-bar text-[11px] tabular-nums app-text-secondary">
+          <span className="font-medium app-text-strong">{activeLink.clientName}</span>
+          {' → '}
+          <span className="font-medium app-text-strong">{activeLink.service}</span>
+          {' · '}
+          <span className="font-mono">{formatBandwidth(activeLink.totalBps, unit)}</span>
+          {' · '}
+          <span className="font-mono">{formatBytes(activeLink.totalBytes)}</span>
+          {` (${activeLink.flowCount} conn)`}
         </div>
       )}
 
-      <div className="w-full overflow-x-auto">
+      <div className="w-full h-full overflow-x-auto overflow-y-hidden stable-scroll-table">
         <svg
           viewBox={`0 0 ${layout.svgWidth} ${layout.svgHeight}`}
-          className="w-full min-w-[600px] max-h-[260px] h-auto block select-none"
+          preserveAspectRatio="xMidYMid meet"
+          className="w-full h-full min-w-[600px] block select-none"
           role="img"
           aria-label="Client to internet service traffic flow diagram"
         >
@@ -90,7 +107,7 @@ export function ClientFlowDiagram({
                 hoveredClient === r.link.clientIp ||
                 hoveredService === r.link.service;
               const anyHover = Boolean(hoveredLinkKey || hoveredClient || hoveredService);
-              const opacity = anyHover ? (isHighlighted ? 0.85 : 0.1) : 0.5;
+              const opacity = anyHover ? (isHighlighted ? 0.85 : 0.08) : 0.48;
 
               return (
                 <path
@@ -106,7 +123,7 @@ export function ClientFlowDiagram({
                   strokeWidth={r.thickness}
                   strokeOpacity={opacity}
                   strokeLinecap="butt"
-                  className="transition-[stroke-opacity,stroke-width] duration-200 cursor-pointer"
+                  className="transition-[stroke-opacity] duration-150 cursor-pointer"
                   onMouseEnter={() => setHoveredLinkKey(r.key)}
                   onMouseLeave={() => setHoveredLinkKey(null)}
                   onClick={() => onSelectFilter(r.link.clientIp)}
@@ -115,10 +132,14 @@ export function ClientFlowDiagram({
             })}
           </g>
 
-          {/* Left Column: Active Source Devices (Max 3) */}
+          {/* Left Column: Active Source Devices (Max 3, uniform stable height) */}
           <g>
             {layout.clientNodes.map((n) => {
               const active = hoveredClient === n.id;
+              const shareW = Math.max(
+                4,
+                Math.round(((n.bps / maxNodeBps) * (FLOW_NODE_WIDTH - 24)))
+              );
               return (
                 <g
                   key={n.id}
@@ -135,45 +156,60 @@ export function ClientFlowDiagram({
                   <rect
                     width={FLOW_NODE_WIDTH}
                     height={n.height}
-                    rx={12}
+                    rx={10}
                     fill={theme.nodeFill}
                     stroke={active ? n.color : theme.nodeBorder}
-                    strokeWidth={active ? 1.5 : 1}
+                    strokeWidth={active ? 1.4 : 1}
                   />
                   <rect
-                    x={6}
-                    y={Math.min(6, n.height * 0.2)}
-                    width={3.5}
-                    height={Math.max(10, n.height - Math.min(12, n.height * 0.4))}
-                    rx={2}
+                    x={7}
+                    y={9}
+                    width={3}
+                    height={Math.max(12, n.height - 18)}
+                    rx={1.5}
                     fill={n.color}
                   />
                   <text
                     x={16}
-                    y={n.height / 2 - (n.height >= 34 ? 4 : -4)}
+                    y={n.height / 2 - 4}
                     fontSize={12}
                     fontWeight={600}
-                    fill={theme.isDark ? '#F8FAFC' : '#0F172A'}
+                    fill={labelFill}
                   >
-                    {n.label.length > 17 ? `${n.label.slice(0, 16)}…` : n.label}
+                    {n.label.length > 18 ? `${n.label.slice(0, 17)}…` : n.label}
                   </text>
-                  {n.height >= 34 && (
-                    <text
-                      x={16}
-                      y={n.height / 2 + 11}
-                      fontSize={10}
-                      fontFamily="JetBrains Mono, monospace"
-                      fill={theme.axisTextColor}
-                    >
-                      {formatBandwidth(n.bps, unit)}
-                    </text>
-                  )}
+                  <text
+                    x={16}
+                    y={n.height / 2 + 10}
+                    fontSize={10}
+                    fontFamily="JetBrains Mono, monospace"
+                    fill={theme.axisTextColor}
+                  >
+                    {formatBandwidth(n.bps, unit)}
+                  </text>
+                  <rect
+                    x={16}
+                    y={n.height - 6}
+                    width={FLOW_NODE_WIDTH - 24}
+                    height={2}
+                    rx={1}
+                    fill={trackFill}
+                  />
+                  <rect
+                    x={16}
+                    y={n.height - 6}
+                    width={shareW}
+                    height={2}
+                    rx={1}
+                    fill={n.color}
+                    opacity={0.75}
+                  />
                 </g>
               );
             })}
           </g>
 
-          {/* Right Column: Destination Services */}
+          {/* Right Column: Destination Services (uniform stable height) */}
           <g>
             {layout.serviceNodes.map((n) => {
               const active = hoveredService === n.id;
@@ -193,31 +229,29 @@ export function ClientFlowDiagram({
                   <rect
                     width={FLOW_NODE_WIDTH}
                     height={n.height}
-                    rx={12}
+                    rx={10}
                     fill={theme.nodeFill}
                     stroke={active ? theme.rxColor : theme.nodeBorder}
-                    strokeWidth={active ? 1.5 : 1}
+                    strokeWidth={active ? 1.4 : 1}
                   />
                   <text
-                    x={14}
-                    y={n.height / 2 - (n.height >= 34 ? 4 : -4)}
+                    x={13}
+                    y={n.height / 2 - 4}
                     fontSize={12}
                     fontWeight={600}
-                    fill={theme.isDark ? '#F8FAFC' : '#0F172A'}
+                    fill={labelFill}
                   >
-                    {n.label.length > 18 ? `${n.label.slice(0, 17)}…` : n.label}
+                    {n.label.length > 19 ? `${n.label.slice(0, 18)}…` : n.label}
                   </text>
-                  {n.height >= 34 && (
-                    <text
-                      x={14}
-                      y={n.height / 2 + 11}
-                      fontSize={10}
-                      fontFamily="JetBrains Mono, monospace"
-                      fill={theme.axisTextColor}
-                    >
-                      {formatBandwidth(n.bps, unit)} · {n.subLabel}
-                    </text>
-                  )}
+                  <text
+                    x={13}
+                    y={n.height / 2 + 10}
+                    fontSize={10}
+                    fontFamily="JetBrains Mono, monospace"
+                    fill={theme.axisTextColor}
+                  >
+                    {formatBandwidth(n.bps, unit)} · {n.subLabel}
+                  </text>
                 </g>
               );
             })}

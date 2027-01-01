@@ -1,12 +1,13 @@
+import { useEffect, useState } from 'react';
 import {
+  Activity,
   ArrowLeftRight,
   Bell,
-  ChevronDown,
+  ChevronRight,
   Home,
   Monitor,
   Moon,
   Network,
-  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Router,
@@ -16,15 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { FeatureVisibility, ProbeStatus } from '../types/telemetry';
-import {
-  AUTO_THEME_PAIRS,
-  DARK_THEMES,
-  LIGHT_THEMES,
-  findAutoThemePair,
-  type AutoThemePair,
-  type ThemeId,
-  type ThemeMode,
-} from '../lib/themes';
+import type { ThemeMode } from '../lib/themes';
 import { DEFAULT_FEATURE_VISIBILITY } from '../lib/tablePreferences';
 import { formatDuration } from '../lib/formatters';
 import { TechTerm } from './TechTerm';
@@ -38,12 +31,9 @@ interface SidebarProps {
   unackAlerts: number;
   themeMode: ThemeMode;
   effectiveIsDark: boolean;
-  activeThemeId: ThemeId;
-  darkThemeId: ThemeId;
   onChangeThemeMode: (mode: ThemeMode) => void;
-  onChangeActiveTheme: (themeId: ThemeId) => void;
-  onSelectAutoThemePair: (pair: AutoThemePair) => void;
   onToggleSimulator: (enabled: boolean) => void;
+  onOpenCommandPalette: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
   mobileOpen: boolean;
@@ -61,15 +51,16 @@ interface NavItemDef {
 interface NavGroupDef {
   id: string;
   label: string;
+  icon: typeof Activity;
   items: NavItemDef[];
 }
 
 const NAV_GROUPS: NavGroupDef[] = [
   {
     id: 'monitor',
-    label: 'Monitor',
+    label: 'Traffic',
+    icon: Activity,
     items: [
-      { id: 'overview', label: 'Home', icon: Home },
       { id: 'flows', label: 'Connections', icon: ArrowLeftRight, featureKey: 'connections' },
       { id: 'hosts', label: 'Devices', icon: Network, featureKey: 'devices' },
       { id: 'map', label: 'Network Map', icon: Waypoints, featureKey: 'trafficMap' },
@@ -78,6 +69,7 @@ const NAV_GROUPS: NavGroupDef[] = [
   {
     id: 'system',
     label: 'System',
+    icon: Sliders,
     items: [
       { id: 'alerts', label: 'Alerts', icon: Bell, featureKey: 'alerts' },
       { id: 'setup', label: 'Routers & Agent', icon: Router, featureKey: 'agent' },
@@ -88,39 +80,24 @@ const NAV_GROUPS: NavGroupDef[] = [
 
 const THEME_MODES: Array<{ id: ThemeMode; label: string; icon: typeof Monitor }> = [
   { id: 'auto', label: 'Auto', icon: Monitor },
-  { id: 'dark', label: 'Dark', icon: Moon },
   { id: 'light', label: 'Light', icon: Sun },
+  { id: 'dark', label: 'Dark', icon: Moon },
 ];
 
-function OrbiFlowMark({ className = 'h-[22px] w-[22px]' }: { className?: string }) {
+function OrbiFlowMark({ className = 'h-5 w-5' }: { className?: string }) {
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      className={className}
-      aria-hidden="true"
-    >
-      <circle
-        cx="12"
-        cy="12"
-        r="9"
-        stroke="currentColor"
-        strokeOpacity="0.24"
-        strokeWidth="1.75"
-      />
-      <path
-        d="M12 3a9 9 0 0 1 8.48 6"
-        stroke="var(--accent-primary)"
-        strokeWidth="2.1"
-        strokeLinecap="round"
-      />
-      <path
-        d="M20.48 15A9 9 0 0 1 6 18.7"
-        stroke="var(--accent-tx)"
-        strokeWidth="2.1"
-        strokeLinecap="round"
-      />
-      <circle cx="12" cy="12" r="2.75" fill="var(--accent-primary)" />
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <g stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
+        <path d="M12 3.2v3.6" />
+        <path d="M12 17.2v3.6" opacity="0.45" />
+        <path d="M3.2 12h3.6" opacity="0.7" />
+        <path d="M17.2 12h3.6" />
+        <path d="M5.78 5.78l2.55 2.55" opacity="0.85" />
+        <path d="M15.67 15.67l2.55 2.55" opacity="0.55" />
+        <path d="M18.22 5.78l-2.55 2.55" opacity="0.65" />
+        <path d="M8.33 15.67l-2.55 2.55" opacity="0.35" />
+      </g>
+      <circle cx="12" cy="12" r="2.2" fill="var(--lx-online)" />
     </svg>
   );
 }
@@ -132,11 +109,7 @@ export function Sidebar({
   unackAlerts,
   themeMode,
   effectiveIsDark,
-  activeThemeId,
-  darkThemeId,
   onChangeThemeMode,
-  onChangeActiveTheme,
-  onSelectAutoThemePair,
   onToggleSimulator,
   collapsed,
   onToggleCollapse,
@@ -144,6 +117,29 @@ export function Sidebar({
   onCloseMobile,
   featureVisibility = DEFAULT_FEATURE_VISIBILITY,
 }: SidebarProps) {
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
+    monitor: true,
+    system: true,
+  });
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileOpen, onCloseMobile]);
+
+  const toggleGroup = (id: string) => {
+    setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
   const visibleGroups = NAV_GROUPS.map((group) => ({
     ...group,
     items: group.items.filter(
@@ -160,36 +156,30 @@ export function Sidebar({
     probe.mode === 'live'
       ? 'Live'
       : probe.mode === 'simulator'
-        ? 'Dev Simulator'
-        : 'Awaiting Agent';
-
-  const statusTextColor =
-    probe.mode === 'live'
-      ? 'text-emerald-500'
-      : probe.mode === 'simulator'
-        ? 'text-sky-500'
-        : 'text-amber-500';
+        ? 'Simulator'
+        : 'Awaiting';
 
   const statusDotColor =
     probe.mode === 'live'
       ? 'bg-emerald-500'
       : probe.mode === 'simulator'
-        ? 'bg-sky-500'
+        ? 'bg-blue-500'
         : 'bg-amber-500';
-
-  const availableThemes = effectiveIsDark ? DARK_THEMES : LIGHT_THEMES;
-  const activeAutoPair = findAutoThemePair(darkThemeId);
 
   const handleGoHome = () => {
     onSelectTab('overview');
     onCloseMobile();
   };
 
-  const renderNavContent = (isCollapsed: boolean) => (
-    <div className="flex h-full flex-col app-sidebar border-r">
-      {/* Brand header — borderless to align cleanly with the TopBar */}
+  const renderNavContent = (isCollapsed: boolean, isMobileDrawer: boolean) => (
+    <div
+      className={`flex h-full flex-col app-sidebar select-none ${
+        isMobileDrawer ? 'border-r app-border-frame' : ''
+      }`}
+    >
+      {/* Brand header aligned with TopBar (54px, lxinwrt style) */}
       <div
-        className={`flex items-center h-16 shrink-0 ${
+        className={`flex items-center h-[54px] shrink-0 ${
           isCollapsed ? 'justify-center px-2' : 'justify-between pl-4 pr-3'
         }`}
       >
@@ -198,219 +188,218 @@ export function Sidebar({
           onClick={handleGoHome}
           aria-label="OrbiFlow Home"
           title={isCollapsed ? 'OrbiFlow' : undefined}
-          className={`group flex items-center rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 transition-opacity hover:opacity-90 ${
+          className={`flex items-center rounded-lg transition-opacity hover:opacity-80 ${
             isCollapsed ? 'justify-center h-9 w-9' : 'gap-2.5 min-w-0 py-1'
           }`}
         >
           <OrbiFlowMark className="h-[22px] w-[22px] shrink-0" />
           {!isCollapsed && (
-            <span className="font-display text-[19px] font-bold tracking-[-0.03em] leading-none whitespace-nowrap">
-              Orbi<span className="app-accent font-semibold">Flow</span>
+            <span className="font-display text-[16px] font-semibold tracking-[-0.025em] leading-none whitespace-nowrap">
+              OrbiFlow
             </span>
           )}
         </button>
 
-        {!isCollapsed && (
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              data-testid="sidebar-collapse-btn"
-              onClick={onToggleCollapse}
-              aria-label="Collapse sidebar"
-              title="Collapse sidebar"
-              className="hidden lg:inline-flex items-center justify-center h-8 w-8 rounded-lg app-text-muted app-row-hover transition-colors"
-            >
-              <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={onCloseMobile}
-              aria-label="Close navigation menu"
-              className="lg:hidden inline-flex items-center justify-center h-8 w-8 app-text-muted app-row-hover rounded-lg transition-colors"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
+        {isMobileDrawer && (
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Close navigation menu"
+            className="inline-flex items-center justify-center h-9 w-9 app-text-muted app-nav-hover rounded-lg transition-colors"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
         )}
       </div>
 
-      {/* Grouped primary navigation */}
+      {/* Primary navigation with signature luci-theme-lxinwrt tree-line connectors */}
       <nav
         aria-label="Primary navigation"
-        className={`flex-1 overflow-y-auto pt-1 pb-3 ${isCollapsed ? 'px-2' : 'px-3'}`}
+        className={`flex-1 overflow-y-auto pt-1.5 pb-4 ${isCollapsed ? 'px-2' : 'px-2.5'}`}
       >
-        {visibleGroups.map((group, groupIndex) => (
-          <div
-            key={group.id}
-            className={groupIndex > 0 ? (isCollapsed ? 'mt-2.5 pt-2.5 border-t app-border' : 'mt-5') : ''}
-          >
-            {!isCollapsed && (
-              <div className="px-3 mb-1.5 text-[11px] font-medium app-text-muted">
-                {group.label}
-              </div>
-            )}
-            <div className="space-y-0.5">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`nav-item-${item.id}`}
-                    onClick={() => {
-                      onSelectTab(item.id);
-                      onCloseMobile();
-                    }}
-                    title={isCollapsed ? item.label : undefined}
-                    aria-label={isCollapsed ? item.label : undefined}
-                    aria-current={isActive ? 'page' : undefined}
-                    className={`relative w-full h-9 flex items-center rounded-xl text-[13.5px] transition-colors whitespace-nowrap ${
-                      isCollapsed
-                        ? 'justify-center px-0'
-                        : 'justify-between px-3'
-                    } ${
-                      isActive
-                        ? 'app-nav-active font-semibold'
-                        : 'app-text-muted font-medium app-row-hover hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <span className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-2.5'}`}>
-                      <Icon
-                        className={`h-4 w-4 shrink-0 transition-colors ${
-                          isActive ? 'app-accent' : 'opacity-80'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      {!isCollapsed && <span>{item.label}</span>}
-                    </span>
-                    {item.id === 'alerts' && unackAlerts > 0 && (
-                      isCollapsed ? (
+        {/* Direct Home link */}
+        <button
+          type="button"
+          data-testid="nav-item-overview"
+          onClick={() => {
+            onSelectTab('overview');
+            onCloseMobile();
+          }}
+          title={isCollapsed ? 'Home' : undefined}
+          aria-label={isCollapsed ? 'Home' : undefined}
+          aria-current={activeTab === 'overview' ? 'page' : undefined}
+          className={`w-full flex items-center rounded-[8px] text-[13.5px] transition-colors whitespace-nowrap mb-1 ${
+            isMobileDrawer ? 'h-10' : 'h-[34px]'
+          } ${
+            isCollapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
+          } ${
+            activeTab === 'overview'
+              ? 'app-nav-active font-medium'
+              : 'app-text-strong font-medium app-nav-hover'
+          }`}
+        >
+          <Home
+            className={`h-[17px] w-[17px] shrink-0 ${
+              activeTab === 'overview' ? 'opacity-100' : 'app-text-secondary'
+            }`}
+            strokeWidth={1.85}
+            aria-hidden="true"
+          />
+          {!isCollapsed && <span className="truncate">Home</span>}
+        </button>
+
+        {/* Tree-connected groups (matching luci-theme-lxinwrt .lx-nav-group + .lx-tree) */}
+        {visibleGroups.map((group) => {
+          const GroupIcon = group.icon;
+          const groupActive = group.items.some((i) => i.id === activeTab);
+          const isOpen = Boolean(openGroups[group.id]) || groupActive;
+
+          if (isCollapsed) {
+            return (
+              <div key={group.id} className="mt-2 pt-2 border-t app-border-frame space-y-1">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`nav-item-${item.id}`}
+                      onClick={() => {
+                        onSelectTab(item.id);
+                        onCloseMobile();
+                      }}
+                      title={item.label}
+                      aria-label={item.label}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`relative w-full h-[34px] flex items-center justify-center rounded-[8px] transition-colors ${
+                        isActive
+                          ? 'app-nav-active'
+                          : 'app-text-secondary app-nav-hover hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Icon className="h-[17px] w-[17px] shrink-0" strokeWidth={1.8} aria-hidden="true" />
+                      {item.id === 'alerts' && unackAlerts > 0 && (
                         <span
-                          className="absolute top-1.5 right-2 h-2 w-2 rounded-full bg-amber-500"
+                          className="absolute top-1.5 right-2 h-1.5 w-1.5 rounded-full bg-amber-500"
                           aria-label={`${unackAlerts} unacknowledged alerts`}
                         />
-                      ) : (
-                        <span className="font-mono text-xs font-semibold text-amber-500 tabular-nums">
-                          {unackAlerts}
-                        </span>
-                      )
-                    )}
-                  </button>
-                );
-              })}
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          }
+
+          return (
+            <div key={group.id} className="mb-1">
+              <button
+                type="button"
+                onClick={() => toggleGroup(group.id)}
+                aria-expanded={isOpen}
+                className={`w-full flex items-center justify-between gap-2 rounded-[8px] px-2.5 text-[13.5px] font-medium transition-colors whitespace-nowrap ${
+                  isMobileDrawer ? 'h-10' : 'h-[34px]'
+                } app-text-strong app-nav-hover`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <GroupIcon
+                    className={`h-[17px] w-[17px] shrink-0 ${
+                      groupActive ? 'opacity-100' : 'app-text-secondary'
+                    }`}
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{group.label}</span>
+                </span>
+                <ChevronRight
+                  className={`h-3.5 w-3.5 app-text-faint shrink-0 transition-transform duration-150 ${
+                    isOpen ? 'rotate-90 app-text-muted' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {isOpen && (
+                <ul className="lx-tree">
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeTab === item.id;
+                    return (
+                      <li key={item.id} className="lx-tree-item">
+                        <button
+                          type="button"
+                          data-testid={`nav-item-${item.id}`}
+                          onClick={() => {
+                            onSelectTab(item.id);
+                            onCloseMobile();
+                          }}
+                          aria-current={isActive ? 'page' : undefined}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 rounded-[7px] text-[13px] transition-colors whitespace-nowrap ${
+                            isMobileDrawer ? 'h-9' : 'h-[32px]'
+                          } ${
+                            isActive
+                              ? 'app-nav-active font-medium'
+                              : 'app-text-secondary font-normal app-nav-hover hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Icon
+                              className={`h-[15px] w-[15px] shrink-0 ${
+                                isActive ? 'opacity-100' : 'app-text-muted'
+                              }`}
+                              strokeWidth={1.8}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {item.id === 'alerts' && unackAlerts > 0 && (
+                            <span className="lx-pill lx-pill-amber !py-0 !px-1.5 !text-[10px]">
+                              {unackAlerts}
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
-          </div>
-        ))}
+          );
+        })}
       </nav>
 
-      {/* Appearance controls (anchored directly above Agent details footer) */}
-      {!isCollapsed && (
-        <div
-          data-testid="sidebar-appearance"
-          className="px-3.5 py-2.5 border-t app-border space-y-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium app-text-muted">Appearance</span>
-            {themeMode === 'auto' && (
-              <span
-                data-testid="auto-mode-resolved"
-                className="text-[11px] font-mono app-text-muted"
-              >
-                {effectiveIsDark ? 'Dark' : 'Light'}
-              </span>
-            )}
-          </div>
-
-          <div
-            role="group"
-            aria-label="Appearance mode"
-            className="grid grid-cols-3 h-8 app-input border rounded-xl p-0.5"
-          >
-            {THEME_MODES.map((m) => {
-              const ModeIcon = m.icon;
-              const active = themeMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  data-testid={`theme-mode-${m.id}`}
-                  aria-pressed={active}
-                  onClick={() => onChangeThemeMode(m.id)}
-                  className={`inline-flex items-center justify-center gap-1 h-full text-[11px] rounded-[9px] transition-colors ${
-                    active ? 'app-surface font-semibold' : 'app-text-muted font-medium'
-                  }`}
-                >
-                  <ModeIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{m.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {themeMode !== 'light' && (
-            <div className="relative">
-              <Palette
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 app-text-muted"
-                aria-hidden="true"
-              />
-              {themeMode === 'auto' ? (
-                <select
-                  id="theme-palette-select"
-                  data-testid="theme-palette-select"
-                  aria-label="Theme palette"
-                  value={activeAutoPair.id}
-                  onChange={(e) => {
-                    const pair = AUTO_THEME_PAIRS.find((p) => p.id === e.target.value);
-                    if (pair) onSelectAutoThemePair(pair);
-                  }}
-                  className="w-full h-8 appearance-none app-input border rounded-xl pl-8 pr-7 text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
-                >
-                  {AUTO_THEME_PAIRS.map((pair) => (
-                    <option key={pair.id} value={pair.id}>
-                      {pair.label}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <select
-                  id="theme-palette-select"
-                  data-testid="theme-palette-select"
-                  aria-label="Theme palette"
-                  value={activeThemeId}
-                  onChange={(e) => onChangeActiveTheme(e.target.value as ThemeId)}
-                  className="w-full h-8 appearance-none app-input border rounded-xl pl-8 pr-7 text-xs focus:outline-none focus:border-sky-500 cursor-pointer"
-                >
-                  {availableThemes.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <ChevronDown
-                className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 app-text-muted"
-                aria-hidden="true"
-              />
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Router / Agent status footer */}
+      {/* Router / Agent status + Theme & Collapse footer row (matching lxinwrt) */}
       {isCollapsed ? (
         <div
           data-testid="sidebar-footer"
-          className="py-3 px-2 border-t app-border flex flex-col items-center gap-2"
+          className="py-2.5 px-2 flex flex-col items-center gap-1.5"
         >
           <button
             type="button"
             onClick={() => onSelectTab('setup')}
-            title={`Agent Feed: ${statusText} · Router: ${probe.hostname}`}
+            title={`Agent: ${statusText} · ${probe.hostname}`}
             aria-label={`Agent status: ${statusText}`}
-            className="inline-flex items-center justify-center h-9 w-9 rounded-xl border app-border app-input app-row-hover transition-colors"
+            className="inline-flex items-center justify-center h-8 w-8 rounded-[7px] app-nav-hover transition-colors"
           >
-            <span className={`h-2.5 w-2.5 rounded-full ${statusDotColor}`} />
+            <span className={`h-2 w-2 rounded-full ${statusDotColor}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onChangeThemeMode(
+                themeMode === 'auto' ? 'light' : themeMode === 'light' ? 'dark' : 'auto'
+              )
+            }
+            title={`Theme: ${themeMode} (click to cycle)`}
+            aria-label={`Theme mode: ${themeMode}`}
+            className="inline-flex items-center justify-center h-8 w-8 rounded-[7px] app-text-muted app-nav-hover hover:text-[var(--text-primary)] transition-colors"
+          >
+            {effectiveIsDark ? (
+              <Sun className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Moon className="h-4 w-4" aria-hidden="true" />
+            )}
           </button>
           <button
             type="button"
@@ -418,83 +407,139 @@ export function Sidebar({
             onClick={onToggleCollapse}
             aria-label="Expand sidebar"
             title="Expand sidebar"
-            className="inline-flex items-center justify-center h-9 w-9 rounded-xl border app-border app-surface app-text-secondary app-row-hover transition-colors"
+            className="inline-flex items-center justify-center h-8 w-8 rounded-[7px] app-text-muted app-nav-hover hover:text-[var(--text-primary)] transition-colors"
           >
             <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       ) : (
         <div
-          data-testid="sidebar-footer"
-          className="px-3.5 py-3 border-t app-border space-y-2.5"
+          className="px-3 pb-3 pt-2 space-y-2.5 shrink-0"
+          style={
+            isMobileDrawer
+              ? { paddingBottom: 'max(0.85rem, env(safe-area-inset-bottom))' }
+              : undefined
+          }
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2 min-w-0">
-              <span className={`h-2 w-2 rounded-full shrink-0 ${statusDotColor}`} />
-              <span className={`text-xs font-medium whitespace-nowrap ${statusTextColor}`}>
-                {statusText}
-              </span>
-            </span>
-            <span
-              title={probe.hostname}
-              className="font-mono text-[11px] app-text-secondary truncate max-w-[112px]"
-            >
-              {probe.hostname}
-            </span>
-          </div>
-
-          <div className="space-y-1.5 text-[11px] app-text-muted">
+          {/* Compact quiet router telemetry card */}
+          <div
+            data-testid="sidebar-footer"
+            className="rounded-[10px] border app-border-frame app-surface-subtle p-2.5 space-y-1.5"
+          >
             <div className="flex items-center justify-between gap-2">
-              <TechTerm
-                label="Internet Port"
-                tip="The router network interface connected to your ISP modem (commonly eth0 or wan)."
-              />
-              <span className="font-mono app-text-secondary">
-                <TechTerm
-                  label={probe.iface}
-                  tip={`Linux kernel network interface "${probe.iface}" carrying all inbound and outbound internet traffic.`}
-                />
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${statusDotColor}`} />
+                <span className="text-[11.5px] font-medium app-text-strong whitespace-nowrap">
+                  {statusText}
+                </span>
+              </span>
+              <span
+                title={probe.hostname}
+                className="font-mono text-[10.5px] app-text-muted truncate max-w-[116px]"
+              >
+                {probe.hostname}
               </span>
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <TechTerm
-                label="CPU / Up"
-                tip="1-minute average router processor load followed by total time since the last router reboot."
-              />
-              <span className="font-mono app-text-secondary tabular-nums">
-                {probe.load1m.toFixed(2)} · {formatDuration(probe.uptimeSec)}
-              </span>
-            </div>
-
-            <div className="space-y-1 pt-0.5">
+            <div className="space-y-1 text-[10.5px] app-text-muted">
               <div className="flex items-center justify-between gap-2">
                 <TechTerm
-                  label="nf_conntrack"
-                  tip="Linux Netfilter connection tracking table on your router. Shows active tracked internet connections versus the kernel table limit."
+                  label="Load / Up"
+                  tip="1-minute average router processor load followed by uptime since last reboot."
                 />
-                <span className="font-mono tabular-nums app-text-secondary">
-                  {probe.conntrackCount} / {probe.conntrackMax}
+                <span className="font-mono app-text-secondary tabular-nums">
+                  {probe.load1m.toFixed(2)} · {formatDuration(probe.uptimeSec)}
                 </span>
               </div>
-              <div className="h-1 w-full app-bar-track rounded-full overflow-hidden">
-                <div
-                  className="h-full app-accent-bg rounded-full transition-all duration-300"
-                  style={{ width: `${Math.max(2, conntrackPct)}%` }}
-                />
+              <div className="space-y-1 pt-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <TechTerm
+                    label="Conntrack"
+                    tip="Linux Netfilter connection tracking table on your router showing active tracked sessions versus the kernel limit."
+                  />
+                  <span className="font-mono tabular-nums app-text-secondary">
+                    {probe.conntrackCount} / {probe.conntrackMax}
+                  </span>
+                </div>
+                <div className="h-[3px] w-full app-bar-track rounded-full overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-opacity duration-200"
+                    style={{
+                      width: `${Math.max(2, conntrackPct)}%`,
+                      backgroundColor: 'var(--lx-online)',
+                    }}
+                  />
+                </div>
               </div>
             </div>
+
+            {probe.simulatorAvailable && probe.mode !== 'live' && (
+              <button
+                type="button"
+                data-testid="toggle-simulator-btn"
+                onClick={() => onToggleSimulator(!probe.simulatorEnabled)}
+                className="w-full h-7 px-2.5 rounded-[7px] border app-border-frame app-surface app-row-hover text-[11px] font-medium transition-colors whitespace-nowrap mt-1"
+              >
+                {probe.simulatorEnabled ? 'Stop Test Stream' : 'Start Test Stream'}
+              </button>
+            )}
           </div>
 
-          {probe.simulatorAvailable && probe.mode !== 'live' && (
-            <button
-              type="button"
-              data-testid="toggle-simulator-btn"
-              onClick={() => onToggleSimulator(!probe.simulatorEnabled)}
-              className="w-full h-8 px-3 rounded-lg border app-border app-surface app-row-hover text-xs font-medium transition-colors whitespace-nowrap"
+          {/* Theme mode & Collapse icon bar (lxinwrt signature footer) */}
+          <div
+            data-testid="sidebar-appearance"
+            className="flex items-center justify-between gap-2"
+          >
+            <div
+              role="group"
+              aria-label="Theme mode"
+              className="flex-1 grid grid-cols-3 h-[28px] rounded-[7px] border app-border-frame app-surface-subtle p-0.5"
             >
-              {probe.simulatorEnabled ? 'Stop Test Stream' : 'Start Test Stream'}
-            </button>
+              {THEME_MODES.map((m) => {
+                const ModeIcon = m.icon;
+                const active = themeMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    data-testid={`theme-mode-${m.id}`}
+                    aria-pressed={active}
+                    title={
+                      m.id === 'auto'
+                        ? `Auto (${effectiveIsDark ? 'Dark' : 'Light'})`
+                        : m.label
+                    }
+                    onClick={() => onChangeThemeMode(m.id)}
+                    className={`inline-flex items-center justify-center gap-1 h-full text-[11px] rounded-[5px] transition-colors whitespace-nowrap ${
+                      active
+                        ? 'app-surface font-medium shadow-[var(--shadow-xs)] border app-border-frame'
+                        : 'app-text-muted border border-transparent hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <ModeIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {!isMobileDrawer && (
+              <button
+                type="button"
+                data-testid="sidebar-collapse-btn"
+                onClick={onToggleCollapse}
+                aria-label="Collapse sidebar"
+                title="Collapse sidebar"
+                className="inline-flex items-center justify-center h-[28px] w-[28px] rounded-[7px] app-text-muted app-nav-hover hover:text-[var(--text-primary)] transition-colors shrink-0"
+              >
+                <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {themeMode === 'auto' && (
+            <span data-testid="auto-mode-resolved" className="sr-only">
+              {effectiveIsDark ? 'Dark' : 'Light'}
+            </span>
           )}
         </div>
       )}
@@ -506,22 +551,27 @@ export function Sidebar({
       <aside
         data-testid="desktop-sidebar"
         data-collapsed={collapsed ? 'true' : 'false'}
-        className={`hidden lg:block shrink-0 h-screen sticky top-0 transition-[width] duration-200 ${
-          collapsed ? 'w-[68px]' : 'w-60'
+        className={`hidden lg:block shrink-0 h-screen sticky top-0 transition-[width] duration-150 ${
+          collapsed ? 'w-[64px]' : 'w-[248px]'
         }`}
       >
-        {renderNavContent(collapsed)}
+        {renderNavContent(collapsed, false)}
       </aside>
 
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+        >
           <div
-            className="fixed inset-0 bg-black/60"
+            className="drawer-backdrop fixed inset-0 bg-black/40 backdrop-blur-[2px]"
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <div className="relative w-64 max-w-[82vw] h-full z-10">
-            {renderNavContent(false)}
+          <div className="drawer-panel-left relative w-[min(17rem,84vw)] h-full z-10 shadow-[var(--shadow-md)]">
+            {renderNavContent(false, true)}
           </div>
         </div>
       )}

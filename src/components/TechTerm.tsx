@@ -51,7 +51,7 @@ export function TechTerm({ label, tip, className = '' }: TechTermProps) {
         onMouseLeave={closeTip}
         onFocus={openTip}
         onBlur={closeTip}
-        className={`inline-flex items-center border-b border-dotted border-current/55 cursor-help focus:outline-none focus:ring-1 focus:ring-sky-500 rounded-[1px] ${className}`}
+        className={`inline-flex items-center border-b border-dotted border-current/55 cursor-help focus:outline-none focus:ring-1 focus:ring-[var(--border-focus)] rounded-[1px] ${className}`}
       >
         {label}
       </span>

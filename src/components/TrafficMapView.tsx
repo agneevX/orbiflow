@@ -802,9 +802,9 @@ export function TrafficMapView({
         )}
         <section
           data-testid={col.kind === 'satellite' ? `map-node-sat:${col.sat?.id}` : 'map-ap-router'}
-          className={`rounded-2xl border overflow-hidden transition-colors ${
+          className={`rounded-xl border overflow-hidden transition-colors ${
             isSelected
-              ? 'app-surface border-sky-500 ring-2 ring-sky-500/20'
+              ? 'app-surface border-[var(--border-focus)] ring-2 ring-black/5 dark:ring-white/10'
               : depth > 0
                 ? 'app-surface border-sky-500/30'
                 : 'app-surface app-border'
@@ -1073,7 +1073,7 @@ export function TrafficMapView({
   return (
     <div className="space-y-4" data-testid="traffic-map-viewport">
       {/* Top Controls Toolbar */}
-      <div className="app-surface border rounded-2xl p-3.5 flex flex-wrap items-center gap-2.5">
+      <div className="app-surface border rounded-[18px] p-3.5 flex flex-wrap items-center gap-2.5">
         <div className="relative flex-1 min-w-[200px]">
           <Search
             className="h-4 w-4 app-text-muted absolute left-3 top-1/2 -translate-y-1/2"
@@ -1086,7 +1086,7 @@ export function TrafficMapView({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Find device, IP, VLAN, service, or satellite..."
             aria-label="Filter network map"
-            className="w-full app-input border rounded-xl pl-9 pr-8 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+            className="w-full app-input border rounded-lg pl-9 pr-8 py-1.5 text-xs focus:outline-none focus:border-[var(--border-focus)]"
           />
           {searchQuery && (
             <button
@@ -1102,7 +1102,7 @@ export function TrafficMapView({
 
         {/* Connection Filter Segmented Control */}
         <div
-          className="inline-flex items-center p-0.5 rounded-xl border app-border app-input text-xs"
+          className="inline-flex items-center p-0.5 rounded-lg border app-border app-input text-xs"
           role="group"
           aria-label="Filter by connection type"
         >
@@ -1119,9 +1119,9 @@ export function TrafficMapView({
               key={item.id}
               type="button"
               onClick={() => setConnFilter(item.id)}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
                 connFilter === item.id
-                  ? 'app-surface shadow-xs text-sky-500'
+                  ? 'app-surface text-sky-500 font-semibold'
                   : 'app-text-muted hover:opacity-90'
               }`}
             >
@@ -1137,7 +1137,7 @@ export function TrafficMapView({
             data-testid="map-vlan-select"
             value={vlanFilter}
             onChange={(e) => setVlanFilter(e.target.value)}
-            className="app-input border rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+            className="app-input border rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-[var(--border-focus)]"
           >
             <option value="ALL">All Subnets</option>
             <option value="PRIMARY">Primary LAN</option>
@@ -1155,7 +1155,7 @@ export function TrafficMapView({
           data-testid="map-sort-select"
           value={sortMode}
           onChange={(e) => setSortMode(e.target.value as ClientSortMode)}
-          className="app-input border rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+          className="app-input border rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-[var(--border-focus)]"
         >
           <option value="name">Sort: Name (A–Z)</option>
           <option value="ip">Sort: IP Address</option>
@@ -1165,7 +1165,7 @@ export function TrafficMapView({
         <button
           type="button"
           onClick={toggleCollapseAll}
-          className="px-2.5 py-1.5 rounded-xl border app-border app-input app-row-hover text-xs font-medium app-text-secondary whitespace-nowrap transition-colors"
+          className="px-2.5 py-1.5 rounded-lg border app-border app-input app-row-hover text-xs font-medium app-text-secondary whitespace-nowrap transition-colors"
         >
           {allCollapsed ? 'Expand All' : 'Collapse All'}
         </button>
@@ -1175,7 +1175,7 @@ export function TrafficMapView({
             type="button"
             data-testid="manage-satellites-btn"
             onClick={onManageRouters}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border app-border app-input app-row-hover text-xs font-medium app-text-secondary whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border app-border app-input app-row-hover text-xs font-medium app-text-secondary whitespace-nowrap transition-colors"
           >
             <Radio className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
             <span>Routers &amp; APs ({satellites.length})</span>
@@ -1193,10 +1193,10 @@ export function TrafficMapView({
             onClick={() =>
               setSelection((cur) => (cur?.kind === 'internet' ? null : { kind: 'internet' }))
             }
-            className={`w-full max-w-md text-left rounded-2xl border p-4 transition-all ${
+            className={`w-full max-w-md text-left rounded-xl border p-4 transition-colors ${
               selection?.kind === 'internet'
-                ? 'app-surface border-sky-500 ring-2 ring-sky-500/20'
-                : 'app-surface app-border hover:border-sky-500/50'
+                ? 'app-surface border-[var(--border-focus)] ring-2 ring-black/5 dark:ring-white/10'
+                : 'app-surface app-border hover:border-[var(--border-strong)]'
             }`}
           >
             <div className="flex items-center justify-between gap-3">
@@ -1263,10 +1263,10 @@ export function TrafficMapView({
                 setSelection((cur) => (cur?.kind === 'router' ? null : { kind: 'router' }));
               }
             }}
-            className={`w-full max-w-2xl rounded-2xl border p-4 cursor-pointer transition-all space-y-3 ${
+            className={`w-full max-w-2xl rounded-xl border p-4 cursor-pointer transition-colors space-y-3 ${
               selection?.kind === 'router'
-                ? 'app-surface border-sky-500 ring-2 ring-sky-500/20'
-                : 'app-surface app-border hover:border-sky-500/50'
+                ? 'app-surface border-[var(--border-focus)] ring-2 ring-black/5 dark:ring-white/10'
+                : 'app-surface app-border hover:border-[var(--border-strong)]'
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1335,7 +1335,7 @@ export function TrafficMapView({
         <aside
           data-testid="map-node-inspector"
           aria-label={`Details for ${inspectorData.title}`}
-          className="fixed top-20 right-4 bottom-4 z-40 w-[380px] max-w-[calc(100vw-2rem)] rounded-2xl border app-border app-surface shadow-2xl flex flex-col overflow-hidden"
+          className="drawer-panel-right fixed top-16 right-3 bottom-3 z-40 w-[380px] max-w-[calc(100vw-1.5rem)] rounded-[16px] border app-border-frame app-floating-bar flex flex-col overflow-hidden"
         >
           <div className="px-4 py-3.5 border-b app-border flex items-start justify-between gap-2">
             <div className="min-w-0">

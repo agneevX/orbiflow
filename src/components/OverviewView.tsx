@@ -29,6 +29,7 @@ import {
   computeWindowPeaks,
   formatBandwidth,
   formatBytes,
+  formatDuration,
   formatMbpsAlways,
   formatTimestamp,
   hasTangibleTraffic,
@@ -51,6 +52,60 @@ interface OverviewViewProps {
   onCancelSpeedTest?: () => Promise<void>;
   onClearSpeedTestHistory?: () => Promise<void>;
   onUpdateSpeedTestSchedule?: (intervalMin: number) => Promise<void>;
+}
+
+const DOT_COLS = 18;
+const DOT_ROWS = 5;
+
+function DotMatrixBar({
+  values,
+  tone,
+}: {
+  values: number[];
+  tone: 'green' | 'orange';
+}) {
+  const cols = useMemo(() => {
+    const slice = values.slice(-DOT_COLS);
+    const padded =
+      slice.length < DOT_COLS
+        ? [...Array<number>(DOT_COLS - slice.length).fill(0), ...slice]
+        : slice;
+    const peak = Math.max(1, ...padded);
+    return padded.map((v) => {
+      if (v <= 0) return 0;
+      return Math.max(1, Math.min(DOT_ROWS, Math.ceil((v / peak) * DOT_ROWS)));
+    });
+  }, [values]);
+
+  const baseColor = tone === 'green' ? 'rgba(34, 197, 94, 0.58)' : 'rgba(251, 146, 60, 0.65)';
+  const peakColor = tone === 'green' ? '#16a34a' : '#ea580c';
+
+  return (
+    <div
+      aria-hidden="true"
+      className="flex items-end justify-between gap-[3px] pt-2.5 h-[36px]"
+    >
+      {cols.map((level, colIdx) => (
+        <div key={colIdx} className="flex flex-col-reverse gap-[2.5px]">
+          {Array.from({ length: DOT_ROWS }).map((_, rowIdx) => {
+            const active = rowIdx < level;
+            const isPeak = active && rowIdx === level - 1 && level >= 4;
+            return (
+              <span
+                key={rowIdx}
+                className={`h-[3.5px] w-[3.5px] rounded-full ${active ? '' : 'lx-dot-off'}`}
+                style={
+                  active
+                    ? { backgroundColor: isPeak ? peakColor : baseColor }
+                    : undefined
+                }
+              />
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function OverviewView({
@@ -177,8 +232,28 @@ export function OverviewView({
     routerLoadPct: 0,
   });
 
+  const rxSpark = useMemo(
+    () => activeAnalysis.points.slice(-DOT_COLS).map((p) => p.rxBps),
+    [activeAnalysis.points]
+  );
+  const txSpark = useMemo(
+    () => activeAnalysis.points.slice(-DOT_COLS).map((p) => p.txBps),
+    [activeAnalysis.points]
+  );
+
   const onlineClientsCount = snapshot.hosts.length;
   const activeClientsCount = snapshot.kpis.activeHosts;
+  const activePct =
+    onlineClientsCount > 0
+      ? Math.min(100, Math.round((activeClientsCount / onlineClientsCount) * 100))
+      : 0;
+  const conntrackPct =
+    snapshot.probe.conntrackMax > 0
+      ? Math.min(
+          100,
+          Math.round((snapshot.probe.conntrackCount / snapshot.probe.conntrackMax) * 100)
+        )
+      : 0;
 
   const topHosts = snapshot.hosts
     .filter((h) => hasTangibleTraffic(h.rxBps, h.txBps))
@@ -209,57 +284,100 @@ export function OverviewView({
   })();
 
   return (
-    <div className="space-y-6">
-      {/* KPI Cards: Download, Upload, Clients Online */}
+    <div className="space-y-5">
+      {/* Signature luci-theme-lxinwrt device header */}
+      <div className="flex flex-wrap items-end justify-between gap-2 pb-0.5">
+        <div className="min-w-0">
+          <h2 className="font-display text-[21px] sm:text-[22px] font-semibold tracking-[-0.025em] leading-tight truncate">
+            {snapshot.probe.hostname}
+          </h2>
+          <p className="text-[13px] app-text-muted mt-1 tabular-nums truncate">
+            {snapshot.probe.iface.toUpperCase()} · Uptime {formatDuration(snapshot.probe.uptimeSec)} · Load{' '}
+            {snapshot.probe.load1m.toFixed(2)}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="lx-pill lx-pill-neutral">
+            <span className="uppercase">{snapshot.probe.iface}</span>
+          </span>
+          <span className="lx-pill lx-pill-blue">
+            {snapshot.kpis.activeFlows} {snapshot.kpis.activeFlows === 1 ? 'flow' : 'flows'}
+          </span>
+        </div>
+      </div>
+
+      {/* KPI Cards: Download, Upload, Clients Online (lxinwrt 18px radius + dot-matrix sparkline) */}
       <section
         aria-label="Live internet speeds and clients online"
         data-testid="home-kpi-cards"
-        className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+        className="grid grid-cols-1 sm:grid-cols-3 gap-3.5"
       >
-        <div className="app-surface border rounded-2xl px-4 py-2.5 sm:px-4 sm:py-3 flex flex-col justify-between gap-1">
-          <div className="flex items-center justify-between gap-2 text-xs app-text-muted">
-            <span className="font-medium">Download</span>
-            <ArrowDownRight className="h-3.5 w-3.5 shrink-0 app-text-muted" aria-hidden="true" />
+        {/* Download */}
+        <div className="app-surface app-card-hover border rounded-[18px] px-[18px] py-4 flex flex-col justify-between min-w-0">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-medium app-text-secondary">
+                <ArrowDownRight className="h-4 w-4 shrink-0" style={{ color: theme.rxColor }} aria-hidden="true" />
+                <span>Download</span>
+              </span>
+              <span className="lx-pill lx-pill-green">RX</span>
+            </div>
+
+            <div
+              data-testid="kpi-download-live"
+              className="font-display text-[22px] sm:text-[24px] font-bold tracking-[-0.025em] leading-tight tabular-nums min-w-[9ch]"
+            >
+              {formatMbpsAlways(snapshot.kpis.rxBps)}
+            </div>
+
+            <div
+              data-testid="kpi-download-peak"
+              className="mt-2 flex items-center gap-2 text-[11.5px] app-text-muted tabular-nums"
+            >
+              <span className="lx-pill lx-pill-green !py-0 !px-2">
+                Peak {formatMbpsAlways(windowPeaks.peakRxBps)}
+              </span>
+              <span className="truncate">{timeWindow} window</span>
+            </div>
           </div>
-          <div
-            data-testid="kpi-download-live"
-            className="font-display text-lg sm:text-xl font-semibold tracking-tight leading-snug tabular-nums"
-          >
-            {formatMbpsAlways(snapshot.kpis.rxBps)}
-          </div>
-          <div
-            data-testid="kpi-download-peak"
-            className="text-[11px] app-text-muted tabular-nums truncate"
-          >
-            {timeWindow} peak:{' '}
-            <span className="font-medium app-text-secondary">
-              {formatMbpsAlways(windowPeaks.peakRxBps)}
-            </span>
-          </div>
+
+          <DotMatrixBar values={rxSpark} tone="green" />
         </div>
 
-        <div className="app-surface border rounded-2xl px-4 py-2.5 sm:px-4 sm:py-3 flex flex-col justify-between gap-1">
-          <div className="flex items-center justify-between gap-2 text-xs app-text-muted">
-            <span className="font-medium">Upload</span>
-            <ArrowUpRight className="h-3.5 w-3.5 shrink-0 app-text-muted" aria-hidden="true" />
+        {/* Upload */}
+        <div className="app-surface app-card-hover border rounded-[18px] px-[18px] py-4 flex flex-col justify-between min-w-0">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-medium app-text-secondary">
+                <ArrowUpRight className="h-4 w-4 shrink-0" style={{ color: theme.txColor }} aria-hidden="true" />
+                <span>Upload</span>
+              </span>
+              <span className="lx-pill lx-pill-orange">TX</span>
+            </div>
+
+            <div
+              data-testid="kpi-upload-live"
+              className="font-display text-[22px] sm:text-[24px] font-bold tracking-[-0.025em] leading-tight tabular-nums min-w-[9ch]"
+            >
+              {formatMbpsAlways(snapshot.kpis.txBps)}
+            </div>
+
+            <div
+              data-testid="kpi-upload-peak"
+              className="mt-2 flex items-center gap-2 text-[11.5px] app-text-muted tabular-nums"
+            >
+              <span className="lx-pill lx-pill-orange !py-0 !px-2">
+                Peak {formatMbpsAlways(windowPeaks.peakTxBps)}
+              </span>
+              <span className="truncate">{timeWindow} window</span>
+            </div>
           </div>
-          <div
-            data-testid="kpi-upload-live"
-            className="font-display text-lg sm:text-xl font-semibold tracking-tight leading-snug tabular-nums"
-          >
-            {formatMbpsAlways(snapshot.kpis.txBps)}
-          </div>
-          <div
-            data-testid="kpi-upload-peak"
-            className="text-[11px] app-text-muted tabular-nums truncate"
-          >
-            {timeWindow} peak:{' '}
-            <span className="font-medium app-text-secondary">
-              {formatMbpsAlways(windowPeaks.peakTxBps)}
-            </span>
-          </div>
+
+          <DotMatrixBar values={txSpark} tone="orange" />
         </div>
 
+        {/* Clients Online */}
         <button
           type="button"
           data-testid="kpi-clients-online-card"
@@ -267,39 +385,67 @@ export function OverviewView({
           onClick={() => {
             if (featureVisibility.devices || featureVisibility.trafficMap) onOpenHosts?.();
           }}
-          className={`app-surface border rounded-2xl px-4 py-2.5 sm:px-4 sm:py-3 flex flex-col justify-between gap-1 text-left transition-colors ${
+          className={`app-surface app-card-hover border rounded-[18px] px-[18px] py-4 flex flex-col justify-between text-left min-w-0 ${
             featureVisibility.devices || featureVisibility.trafficMap
-              ? 'app-row-hover cursor-pointer'
+              ? 'cursor-pointer'
               : 'cursor-default'
           }`}
         >
-          <div className="flex items-center justify-between gap-2 text-xs app-text-muted w-full">
-            <span className="font-medium">Clients Online</span>
-            <MonitorSmartphone className="h-3.5 w-3.5 shrink-0 app-text-muted" aria-hidden="true" />
+          <div className="w-full">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-medium app-text-secondary">
+                <MonitorSmartphone className="h-4 w-4 shrink-0 app-text-secondary" aria-hidden="true" />
+                <span>Clients Online</span>
+              </span>
+              <span className="lx-pill lx-pill-green">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                LAN
+              </span>
+            </div>
+
+            <div className="flex items-baseline gap-2">
+              <span
+                data-testid="kpi-clients-online-count"
+                className="font-display text-[22px] sm:text-[24px] font-bold tracking-[-0.025em] leading-tight tabular-nums min-w-[2.5ch]"
+              >
+                {onlineClientsCount}
+              </span>
+              <span className="text-[12.5px] app-text-muted tabular-nums">
+                {activeClientsCount} active ({activePct}%)
+              </span>
+            </div>
           </div>
-          <div
-            data-testid="kpi-clients-online-count"
-            className="font-display text-lg sm:text-xl font-semibold tracking-tight leading-snug tabular-nums"
-          >
-            {onlineClientsCount}
-          </div>
-          <div className="flex items-center justify-between gap-2 text-[11px] app-text-muted tabular-nums w-full min-w-0">
-            <span className="truncate">
-              <span className="font-medium app-text-secondary">{activeClientsCount}</span> active
-            </span>
-            <span className="shrink-0">
-              {snapshot.kpis.activeFlows}{' '}
-              {snapshot.kpis.activeFlows === 1 ? 'connection' : 'connections'}
-            </span>
+
+          <div className="w-full pt-4 space-y-2">
+            <div className="h-[5px] w-full rounded-full app-bar-track overflow-hidden">
+              <div
+                className="h-full rounded-full"
+                style={{
+                  width: `${Math.max(4, conntrackPct)}%`,
+                  backgroundColor: 'var(--lx-green)',
+                }}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[11px] app-text-muted tabular-nums">
+              <span>Conntrack</span>
+              <span className="font-mono app-text-secondary">
+                {snapshot.probe.conntrackCount} / {snapshot.probe.conntrackMax}
+              </span>
+            </div>
           </div>
         </button>
       </section>
 
       {/* Primary Focal Anchor: Throughput Chart */}
-      <section className="app-surface border rounded-2xl p-4 sm:p-5">
+      <section className="app-surface border rounded-[18px] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
-            <h2 className="font-display text-sm font-semibold">Throughput</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="font-display text-[14px] font-semibold">Throughput</h2>
+              <span className="lx-pill lx-pill-neutral !py-0 !px-2 !text-[10.5px]">
+                {timeWindow}
+              </span>
+            </div>
             <p className="text-xs app-text-muted mt-0.5">
               Real-time download and upload throughput across the {timeWindow} window
               {activeAnalysis.status !== 'full' && (
@@ -308,7 +454,7 @@ export function OverviewView({
                   <span
                     data-testid="window-coverage-note"
                     className={
-                      activeAnalysis.status === 'empty' ? 'text-amber-500 font-medium' : ''
+                      activeAnalysis.status === 'empty' ? 'text-amber-600 dark:text-amber-400 font-medium' : ''
                     }
                   >
                     {activeAnalysis.summaryText}
@@ -321,7 +467,7 @@ export function OverviewView({
             <div
               role="group"
               aria-label="Mobile chart time window"
-              className="flex lg:hidden items-center h-9 app-input border rounded-xl p-1"
+              className="flex lg:hidden items-center h-8 app-surface-subtle border app-border-frame rounded-[8px] p-0.5"
             >
               {ALL_TIME_WINDOWS.map((w) => {
                 const info = windowAvailability[w];
@@ -333,24 +479,18 @@ export function OverviewView({
                     type="button"
                     aria-label={isEmpty ? `${w} (no data)` : isPartial ? `${w} (partial data)` : w}
                     onClick={() => onChangeTimeWindow(w)}
-                    className={`inline-flex items-center gap-1 h-full px-2 text-xs font-medium tabular-nums rounded-lg transition-colors ${
+                    className={`inline-flex items-center gap-1 h-full px-2 text-xs font-medium tabular-nums rounded-[6px] transition-colors ${
                       timeWindow === w
-                        ? 'bg-sky-500/15 text-sky-500 font-semibold'
+                        ? 'app-surface border app-border-frame shadow-[var(--shadow-xs)] font-semibold'
                         : isEmpty
-                          ? 'app-text-muted opacity-45'
-                          : 'app-text-muted'
+                          ? 'app-text-muted border border-transparent opacity-45'
+                          : 'app-text-muted border border-transparent'
                     }`}
                   >
                     <span>{w}</span>
-                    {isEmpty && (
-                      <span
-                        className="w-1 h-1 rounded-full border border-current opacity-80"
-                        aria-hidden="true"
-                      />
-                    )}
                     {isPartial && (
                       <span
-                        className="w-1 h-1 rounded-full bg-amber-400/80"
+                        className="w-1 h-1 rounded-full bg-amber-500"
                         aria-hidden="true"
                       />
                     )}
@@ -376,13 +516,13 @@ export function OverviewView({
 
       {/* Device to Destination Flow Diagram */}
       {featureVisibility.flows && (
-        <section className="app-surface border rounded-2xl p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
-            <div>
-              <h2 className="font-display text-sm font-semibold">Flows</h2>
+        <section className="app-surface border rounded-[18px] p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-3 mb-2.5">
+            <div className="min-w-0">
+              <h2 className="font-display text-[14px] font-semibold">Flows</h2>
               <p
                 data-testid="flows-sync-subtitle"
-                className="text-xs app-text-muted mt-0.5 tabular-nums"
+                className="text-xs app-text-muted mt-0.5 leading-4 h-4 truncate tabular-nums"
               >
                 {flowsSubtitle}
               </p>
@@ -392,7 +532,7 @@ export function OverviewView({
                 type="button"
                 data-testid="inspect-connections-btn"
                 onClick={onViewAllFlows}
-                className="inline-flex items-center gap-1 text-xs font-medium text-sky-500 hover:text-sky-400 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 text-xs font-medium app-text-secondary hover:text-[var(--text-primary)] transition-colors whitespace-nowrap"
               >
                 <span>Inspect</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -412,7 +552,7 @@ export function OverviewView({
         </section>
       )}
 
-      {/* Compact Internet Speed Test Panel */}
+      {/* Internet Speed Test Panel */}
       {featureVisibility.speedTest && (
         <SpeedTestPanel
           status={snapshot.speedTestStatus || { state: 'idle', progressPct: 0 }}
@@ -430,22 +570,25 @@ export function OverviewView({
         />
       )}
 
-      {/* Compact Two-Column Summary: Top Devices & Top Destinations */}
+      {/* Two-Column Summary: Top Devices & Top Destinations */}
       {(featureVisibility.topDevices || featureVisibility.topDestinations) && (
         <div
           className={`grid grid-cols-1 ${
             featureVisibility.topDevices && featureVisibility.topDestinations
               ? 'lg:grid-cols-2'
               : 'lg:grid-cols-1'
-          } gap-6 items-stretch`}
+          } gap-4 items-stretch`}
         >
           {featureVisibility.topDevices && (
-            <section className="app-surface border rounded-2xl p-4 sm:p-5 flex flex-col">
-              <div className="mb-3">
-                <h2 className="font-display text-sm font-semibold">Top Devices</h2>
-                <p className="text-xs app-text-muted mt-0.5">
-                  Local clients transferring the most bandwidth right now
-                </p>
+            <section className="app-surface border rounded-[18px] p-4 sm:p-5 flex flex-col">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-[14px] font-semibold">Top Devices</h2>
+                  <p className="text-xs app-text-muted mt-0.5">
+                    Local clients transferring the most bandwidth right now
+                  </p>
+                </div>
+                <span className="lx-pill lx-pill-neutral">{topHosts.length}</span>
               </div>
 
               {topHosts.length === 0 ? (
@@ -459,20 +602,20 @@ export function OverviewView({
                       key={host.ip}
                       type="button"
                       onClick={() => onSelectHost(host)}
-                      className="w-full h-[52px] py-0 px-2.5 -mx-2.5 rounded-xl app-row-hover transition-colors flex items-center justify-between gap-4 text-left overflow-hidden"
+                      className="w-full h-[54px] py-0 px-2.5 -mx-2.5 rounded-[10px] app-row-hover transition-colors flex items-center justify-between gap-4 text-left overflow-hidden"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 leading-4">
-                          <span className="text-sm font-medium truncate">{host.hostname}</span>
-                          <span className="text-xs app-text-muted tabular-nums shrink-0">{host.ip}</span>
+                          <span className="text-[13.5px] font-medium truncate">{host.hostname}</span>
+                          <span className="text-[11.5px] font-mono app-text-muted tabular-nums shrink-0">{host.ip}</span>
                         </div>
-                        <div className="text-xs leading-4 app-text-muted mt-0.5 truncate">
+                        <div className="text-[11.5px] leading-4 app-text-muted mt-0.5 truncate">
                           {host.vendor} · {host.activeFlows} connections
                         </div>
                       </div>
-                      <div className="text-right text-xs leading-4 font-medium tabular-nums shrink-0">
-                        <div>{formatBandwidth(host.rxBps, unit)} ↓</div>
-                        <div className="app-text-muted">{formatBandwidth(host.txBps, unit)} ↑</div>
+                      <div className="text-right font-mono text-[11.5px] leading-4 font-medium tabular-nums shrink-0 min-w-[10ch]">
+                        <div style={{ color: theme.rxColor }}>↓ {formatBandwidth(host.rxBps, unit)}</div>
+                        <div className="app-text-muted">↑ {formatBandwidth(host.txBps, unit)}</div>
                       </div>
                     </button>
                   ))}
@@ -482,12 +625,15 @@ export function OverviewView({
           )}
 
           {featureVisibility.topDestinations && (
-            <section className="app-surface border rounded-2xl p-4 sm:p-5 flex flex-col">
-              <div className="mb-3">
-                <h2 className="font-display text-sm font-semibold">Top Destinations</h2>
-                <p className="text-xs app-text-muted mt-0.5">
-                  Internet services receiving the highest active traffic
-                </p>
+            <section className="app-surface border rounded-[18px] p-4 sm:p-5 flex flex-col">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-[14px] font-semibold">Top Destinations</h2>
+                  <p className="text-xs app-text-muted mt-0.5">
+                    Internet services receiving the highest active traffic
+                  </p>
+                </div>
+                <span className="lx-pill lx-pill-neutral">{topServices.length}</span>
               </div>
 
               {topServices.length === 0 ? (
@@ -501,15 +647,15 @@ export function OverviewView({
                       key={srv.service}
                       type="button"
                       onClick={() => onSelectFilter(srv.service)}
-                      className="w-full h-[52px] py-0 px-2.5 -mx-2.5 rounded-xl app-row-hover transition-colors flex items-center justify-between gap-4 text-left overflow-hidden"
+                      className="w-full h-[54px] py-0 px-2.5 -mx-2.5 rounded-[10px] app-row-hover transition-colors flex items-center justify-between gap-4 text-left overflow-hidden"
                     >
                       <div className="min-w-0">
-                        <div className="text-sm leading-4 font-medium truncate">{srv.service}</div>
-                        <div className="text-xs leading-4 app-text-muted mt-0.5 truncate">
+                        <div className="text-[13.5px] leading-4 font-medium truncate">{srv.service}</div>
+                        <div className="text-[11.5px] leading-4 app-text-muted mt-0.5 truncate">
                           {srv.category} · {srv.flows} active connections · {formatBytes(srv.bytes)}
                         </div>
                       </div>
-                      <div className="text-xs leading-4 font-medium tabular-nums shrink-0">
+                      <div className="text-right font-mono text-[11.5px] leading-4 font-medium tabular-nums shrink-0 min-w-[9ch]">
                         {formatBandwidth(srv.bps, unit)}
                       </div>
                     </button>

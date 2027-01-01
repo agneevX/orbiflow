@@ -250,7 +250,7 @@ export function FlowsView({
   return (
     <div className="space-y-4">
       {/* Filter, Search & Global Column Customization Toolbar */}
-      <div className="app-surface border rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="app-surface border rounded-[18px] p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[200px] max-w-md">
           <label htmlFor="flow-search-input" className="sr-only">
             Filter connections by IP, device, hostname, service, category, or port
@@ -265,7 +265,7 @@ export function FlowsView({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Filter by IP, device, hostname, category, port..."
-            className="w-full pl-9 pr-8 py-2 app-input border rounded-xl text-xs focus:outline-none focus:border-sky-500"
+            className="w-full pl-9 pr-8 py-2 app-input border rounded-[8px] text-xs focus:outline-none"
           />
           {search && (
             <button
@@ -283,7 +283,7 @@ export function FlowsView({
           <div
             role="group"
             aria-label="Filter by transport protocol"
-            className="flex items-center app-input border rounded-xl p-1"
+            className="flex items-center app-surface-subtle border app-border-frame rounded-[8px] p-0.5"
           >
             {(['ALL', 'TCP', 'UDP', 'ICMP'] as const).map((p) => (
               <button
@@ -294,10 +294,10 @@ export function FlowsView({
                   setProtoFilter(p);
                   if (p === 'ICMP') setCategoryFilter('ALL');
                 }}
-                className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                className={`px-2.5 py-1 text-xs font-medium rounded-[6px] transition-colors whitespace-nowrap ${
                   protoFilter === p
-                    ? 'bg-sky-500/15 text-sky-500 font-semibold'
-                    : 'app-text-muted'
+                    ? 'app-surface border app-border-frame shadow-[var(--shadow-xs)] font-semibold'
+                    : 'app-text-muted border border-transparent hover:text-[var(--text-primary)]'
                 }`}
               >
                 {p}
@@ -315,7 +315,7 @@ export function FlowsView({
                 data-testid="category-filter-select"
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value as 'ALL' | DestinationCategory)}
-                className="app-input border rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-sky-500"
+                className="app-input border rounded-[8px] px-2.5 py-1.5 text-xs focus:outline-none"
               >
                 <option value="ALL">All Categories</option>
                 {ALL_DESTINATION_CATEGORIES.map((cat) => (
@@ -333,7 +333,7 @@ export function FlowsView({
               data-testid="show-idle-flows-toggle"
               checked={showIdle}
               onChange={(e) => setShowIdle(e.target.checked)}
-              className="h-3.5 w-3.5 rounded text-sky-500 focus:ring-sky-500"
+              className="h-3.5 w-3.5 rounded"
             />
             <span>Show idle{idleCount > 0 ? ` (${idleCount})` : ''}</span>
           </label>
@@ -345,7 +345,7 @@ export function FlowsView({
               aria-label="Refresh connections"
               disabled={isRefreshing}
               onClick={onRefresh}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border app-border app-input app-row-hover app-text-secondary text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border app-border app-input app-row-hover app-text-secondary text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-60"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
@@ -362,10 +362,10 @@ export function FlowsView({
               data-testid="flows-columns-btn"
               aria-expanded={columnsOpen}
               onClick={() => setColumnsOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] border text-xs font-medium transition-colors whitespace-nowrap ${
                 columnsOpen || isCustomized
-                  ? 'border-sky-500/50 bg-sky-500/10 text-sky-500'
-                  : 'app-border app-input app-row-hover app-text-secondary'
+                  ? 'app-surface-muted app-border-frame app-text-strong font-semibold'
+                  : 'app-border-frame app-input app-row-hover app-text-secondary'
               }`}
             >
               <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -375,7 +375,7 @@ export function FlowsView({
             {columnsOpen && (
               <div
                 data-testid="flows-columns-popover"
-                className="absolute right-0 top-full mt-2 w-64 p-3.5 rounded-2xl border app-border app-surface shadow-xl z-30 space-y-3"
+                className="palette-panel absolute right-0 top-full mt-2 w-64 p-3.5 rounded-[14px] border app-border-frame app-floating-bar z-30 space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -386,7 +386,7 @@ export function FlowsView({
                     type="button"
                     data-testid="flows-columns-reset"
                     onClick={resetColumnDefaults}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-500 hover:text-sky-400"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium app-text-secondary hover:text-[var(--text-primary)]"
                   >
                     <RotateCcw className="h-3 w-3" aria-hidden="true" />
                     Reset
@@ -407,7 +407,7 @@ export function FlowsView({
                         data-testid={`flows-col-${item.key}`}
                         checked={localPrefs[item.key]}
                         onChange={() => togglePref(item.key)}
-                        className="h-3.5 w-3.5 rounded text-sky-500 focus:ring-sky-500"
+                        className="h-3.5 w-3.5 rounded"
                       />
                       <span>{item.label}</span>
                     </label>
@@ -428,7 +428,7 @@ export function FlowsView({
                         data-testid={`flows-col-${item.key}`}
                         checked={localPrefs[item.key]}
                         onChange={() => togglePref(item.key)}
-                        className="h-3.5 w-3.5 rounded text-sky-500 focus:ring-sky-500"
+                        className="h-3.5 w-3.5 rounded"
                       />
                       <span>{item.label}</span>
                     </label>
@@ -445,11 +445,11 @@ export function FlowsView({
       </div>
 
       {/* Customizable Active Connections Table */}
-      <div className="app-surface border rounded-2xl overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="app-surface border rounded-[18px] overflow-hidden">
+        <div className="stable-scroll-table overflow-x-auto">
           <table className="w-full text-left border-collapse" data-testid="flows-table">
-            <thead>
-              <tr className="border-b app-border text-[11px] font-medium app-text-muted app-sidebar">
+            <thead className="app-surface-subtle">
+              <tr className="border-b app-border-frame text-[11px] font-medium app-text-muted">
                 {localPrefs.showAppProtocol && (
                   <th className="py-2.5 px-3 whitespace-nowrap">
                     <TechTerm
@@ -483,7 +483,7 @@ export function FlowsView({
                   <th className="py-2.5 px-3 whitespace-nowrap">Category</th>
                 )}
                 {localPrefs.showDownload && (
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap min-w-[5.75rem]">
                     <button
                       type="button"
                       onClick={() => handleSort('rxBps')}
@@ -495,7 +495,7 @@ export function FlowsView({
                   </th>
                 )}
                 {localPrefs.showUpload && (
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap min-w-[5.75rem]">
                     <button
                       type="button"
                       onClick={() => handleSort('txBps')}
@@ -507,7 +507,7 @@ export function FlowsView({
                   </th>
                 )}
                 {localPrefs.showTotal && (
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap min-w-[5.25rem]">
                     <button
                       type="button"
                       onClick={() => handleSort('totalBytes')}
@@ -519,7 +519,7 @@ export function FlowsView({
                   </th>
                 )}
                 {localPrefs.showDuration && (
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Duration</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap min-w-[4.75rem]">Duration</th>
                 )}
               </tr>
             </thead>
@@ -642,7 +642,7 @@ export function FlowsView({
                         <button
                           type="button"
                           onClick={resetFilters}
-                          className="px-3.5 py-1.5 rounded-xl border app-border app-surface app-row-hover text-xs font-medium transition-colors"
+                          className="px-3.5 py-1.5 rounded-lg border app-border app-surface app-row-hover text-xs font-medium transition-colors"
                         >
                           Clear Filters
                         </button>
@@ -651,7 +651,7 @@ export function FlowsView({
                         <button
                           type="button"
                           onClick={() => setShowIdle(true)}
-                          className="px-3.5 py-1.5 rounded-xl border app-border app-surface app-row-hover text-xs font-medium transition-colors"
+                          className="px-3.5 py-1.5 rounded-lg border app-border app-surface app-row-hover text-xs font-medium transition-colors"
                         >
                           Show {idleCount} Idle Connections
                         </button>
@@ -748,7 +748,7 @@ export function FlowsView({
 
                       {localPrefs.showDownload && (
                         <td
-                          className="py-1.5 px-3 align-middle leading-4 text-right font-medium whitespace-nowrap tabular-nums"
+                          className="py-1.5 px-3 align-middle leading-4 text-right font-mono font-medium whitespace-nowrap tabular-nums"
                           style={{ color: theme.rxColor }}
                         >
                           {formatBandwidth(flow.rxBps, unit)}
@@ -757,7 +757,7 @@ export function FlowsView({
 
                       {localPrefs.showUpload && (
                         <td
-                          className="py-1.5 px-3 align-middle leading-4 text-right font-medium whitespace-nowrap tabular-nums"
+                          className="py-1.5 px-3 align-middle leading-4 text-right font-mono font-medium whitespace-nowrap tabular-nums"
                           style={{ color: theme.txColor }}
                         >
                           {formatBandwidth(flow.txBps, unit)}
@@ -765,16 +765,16 @@ export function FlowsView({
                       )}
 
                       {localPrefs.showTotal && (
-                        <td className="py-1.5 px-3 align-middle leading-4 text-right font-medium whitespace-nowrap tabular-nums">
+                        <td className="py-1.5 px-3 align-middle leading-4 text-right font-mono font-medium whitespace-nowrap tabular-nums">
                           {formatBytes(flow.totalBytes)}
                         </td>
                       )}
 
                       {localPrefs.showDuration && (
-                        <td className="py-1.5 px-3 align-middle leading-4 text-right app-text-muted whitespace-nowrap tabular-nums">
+                        <td className="py-1.5 px-3 align-middle leading-4 text-right font-mono app-text-muted whitespace-nowrap tabular-nums">
                           <span>{formatDuration((flow.lastSeen - flow.firstSeen) / 1000)}</span>
                           {flow.ended && (
-                            <span className="ml-1.5 text-[10px] uppercase tracking-wide opacity-80">
+                            <span className="ml-1.5 text-[10px] font-sans uppercase tracking-wide opacity-80">
                               Ended
                             </span>
                           )}

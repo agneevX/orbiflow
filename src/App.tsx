@@ -8,20 +8,18 @@ import { FlowsView } from './components/FlowsView';
 import { HostsView } from './components/HostsView';
 import { AlertsView } from './components/AlertsView';
 import { SetupView, type RoutersSection } from './components/SetupView';
-import { SettingsView } from './components/SettingsView';
+import { SettingsView, type SettingsSectionId } from './components/SettingsView';
 import { FlowInspectorDrawer } from './components/FlowInspectorDrawer';
+import { CommandPalette } from './components/CommandPalette';
+import type { PaletteAction } from './lib/commandPalette';
 import type { SatelliteSavePayload } from './components/SatelliteManager';
 import {
   THEMES,
   applyThemeToDocument,
   getSystemPrefersDark,
-  normalizeDarkTheme,
-  normalizeLightTheme,
   normalizeThemeMode,
   resolveEffectiveIsDark,
   resolveThemeId,
-  type AutoThemePair,
-  type ThemeId,
   type ThemeMode,
 } from './lib/themes';
 import {
@@ -55,47 +53,9 @@ import type {
   TimeWindow,
 } from './types/telemetry';
 
-function loadInitialThemeState(): {
-  mode: ThemeMode;
-  darkTheme: ThemeId;
-  lightTheme: ThemeId;
-} {
-  if (typeof window === 'undefined') {
-    return { mode: 'auto', darkTheme: 'obsidian', lightTheme: 'daylight' };
-  }
-
-  const savedMode = localStorage.getItem('orbiflow:themeMode');
-  const savedDark =
-    localStorage.getItem('orbiflow:darkTheme') || localStorage.getItem('orbiflow:autoDarkTheme');
-  const savedLight =
-    localStorage.getItem('orbiflow:lightTheme') || localStorage.getItem('orbiflow:autoLightTheme');
-
-  if (savedMode) {
-    return {
-      mode: normalizeThemeMode(savedMode),
-      darkTheme: normalizeDarkTheme(savedDark),
-      lightTheme: normalizeLightTheme(savedLight),
-    };
-  }
-
-  const legacy = localStorage.getItem('orbiflow:theme');
-  if (legacy && legacy !== 'auto') {
-    const mapped = legacy === 'nordic' ? 'nord' : legacy;
-    if (mapped in THEMES) {
-      const t = THEMES[mapped as ThemeId];
-      return {
-        mode: t.isDark ? 'dark' : 'light',
-        darkTheme: t.isDark ? t.id : normalizeDarkTheme(savedDark),
-        lightTheme: !t.isDark ? t.id : normalizeLightTheme(savedLight),
-      };
-    }
-  }
-
-  return {
-    mode: 'auto',
-    darkTheme: normalizeDarkTheme(savedDark),
-    lightTheme: normalizeLightTheme(savedLight),
-  };
+function loadInitialThemeMode(): ThemeMode {
+  if (typeof window === 'undefined') return 'auto';
+  return normalizeThemeMode(localStorage.getItem('orbiflow:themeMode'));
 }
 
 export default function App() {
@@ -109,6 +69,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [devicesSubTab, setDevicesSubTab] = useState<DevicesSubTab>(initialRoute.devicesSubTab);
   const [routersSection, setRoutersSection] = useState<RoutersSection>('agent');
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('general');
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [timeWindow, setTimeWindow] = useState<TimeWindow>('5m');
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
@@ -118,10 +80,7 @@ export default function App() {
   const latestSnapshotRef = useRef<DashboardSnapshot | null>(null);
   const pendingTablePrefsRef = useRef<{ prefs: TablePreferences; until: number } | null>(null);
 
-  const initialTheme = useMemo(() => loadInitialThemeState(), []);
-  const [themeMode, setThemeMode] = useState<ThemeMode>(initialTheme.mode);
-  const [darkThemeId, setDarkThemeId] = useState<ThemeId>(initialTheme.darkTheme);
-  const [lightThemeId, setLightThemeId] = useState<ThemeId>(initialTheme.lightTheme);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => loadInitialThemeMode());
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => getSystemPrefersDark());
 
   const [unit, setUnit] = useState<BandwidthUnit>(() => {
@@ -280,20 +239,7 @@ export default function App() {
   }, [activeTab, devicesSubTab]);
 
   const effectiveIsDark = resolveEffectiveIsDark(themeMode, systemPrefersDark);
-  const effectiveThemeId = resolveThemeId(themeMode, systemPrefersDark, darkThemeId, lightThemeId);
-
-  const handleChangeActiveTheme = (themeId: ThemeId) => {
-    if (effectiveIsDark) {
-      setDarkThemeId(normalizeDarkTheme(themeId));
-    } else {
-      setLightThemeId(normalizeLightTheme(themeId));
-    }
-  };
-
-  const handleSelectAutoThemePair = (pair: AutoThemePair) => {
-    setDarkThemeId(normalizeDarkTheme(pair.darkThemeId));
-    setLightThemeId(normalizeLightTheme(pair.lightThemeId));
-  };
+  const effectiveThemeId = resolveThemeId(themeMode, systemPrefersDark);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -305,20 +251,29 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
     applyThemeToDocument(effectiveThemeId);
   }, [effectiveThemeId]);
 
   useEffect(() => {
     localStorage.setItem('orbiflow:themeMode', themeMode);
+    localStorage.removeItem('orbiflow:darkTheme');
+    localStorage.removeItem('orbiflow:lightTheme');
+    localStorage.removeItem('orbiflow:autoDarkTheme');
+    localStorage.removeItem('orbiflow:autoLightTheme');
+    localStorage.removeItem('orbiflow:theme');
   }, [themeMode]);
-
-  useEffect(() => {
-    localStorage.setItem('orbiflow:darkTheme', darkThemeId);
-  }, [darkThemeId]);
-
-  useEffect(() => {
-    localStorage.setItem('orbiflow:lightTheme', lightThemeId);
-  }, [lightThemeId]);
 
   useEffect(() => {
     localStorage.setItem('orbiflow:unit', unit);
@@ -924,7 +879,42 @@ export default function App() {
     return Object.fromEntries(entries) as Record<TimeWindow, TimeWindowAnalysis>;
   }, [activeTab, snapshot?.history, snapshot?.rollupHistory, nowTick]);
 
-  const activeTheme = THEMES[effectiveThemeId] || THEMES.obsidian;
+  const activeTheme = THEMES[effectiveThemeId] || THEMES.dark;
+
+  const handlePaletteAction = (action: PaletteAction) => {
+    switch (action.kind) {
+      case 'navigate':
+        navigate(action.tab, 'list', '');
+        break;
+      case 'routers':
+        openRoutersAndAgent(action.section);
+        break;
+      case 'settings':
+        setSettingsSection(action.section);
+        navigate('settings', 'list', '');
+        break;
+      case 'device':
+        if (featureVisibility.connections) {
+          handleSelectHost(action.host);
+        } else if (featureVisibility.devices) {
+          navigate('hosts', 'list', '');
+        }
+        break;
+      case 'theme':
+        setThemeMode(action.mode);
+        break;
+      case 'togglePause':
+        setPaused((p) => !p);
+        break;
+      case 'toggleSidebar':
+        setSidebarCollapsed((c) => !c);
+        break;
+      case 'runSpeedTest':
+        navigate('overview', 'list', '');
+        void handleRunSpeedTest();
+        break;
+    }
+  };
 
   if (!snapshot) {
     return (
@@ -943,7 +933,7 @@ export default function App() {
   const activeTimeFormat = snapshot.serverConfig.timeFormat || '12h';
 
   return (
-    <div className="min-h-screen app-canvas flex">
+    <div className="min-h-screen app-shell flex">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={(tab) => navigate(tab, 'list', '')}
@@ -951,12 +941,9 @@ export default function App() {
         unackAlerts={unackAlerts}
         themeMode={themeMode}
         effectiveIsDark={effectiveIsDark}
-        activeThemeId={effectiveThemeId}
-        darkThemeId={darkThemeId}
         onChangeThemeMode={setThemeMode}
-        onChangeActiveTheme={handleChangeActiveTheme}
-        onSelectAutoThemePair={handleSelectAutoThemePair}
         onToggleSimulator={handleToggleSimulator}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         mobileOpen={mobileMenuOpen}
@@ -964,7 +951,7 @@ export default function App() {
         featureVisibility={featureVisibility}
       />
 
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="app-main-sheet flex-1 min-w-0 flex flex-col lg:my-2 lg:mr-2 lg:rounded-[14px] lg:border min-h-screen lg:min-h-[calc(100vh-16px)]">
         <TopBar
           activeTab={activeTab}
           timeWindow={timeWindow}
@@ -973,6 +960,7 @@ export default function App() {
           paused={paused}
           onTogglePause={() => setPaused((p) => !p)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           rxBps={snapshot.kpis.rxBps}
           txBps={snapshot.kpis.txBps}
           probe={snapshot.probe}
@@ -982,7 +970,7 @@ export default function App() {
           onSaveSettings={handleSaveSettings}
         />
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 px-3.5 py-4 sm:px-6 sm:py-6 max-w-[1440px] w-full mx-auto">
           {(() => {
             const p = snapshot.probe;
             const isLive = p.connected && p.mode === 'live';
@@ -997,7 +985,7 @@ export default function App() {
             return (
               <div
                 data-testid="probe-update-banner"
-                className="mb-4 app-surface border rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                className="mb-4 app-surface border rounded-[14px] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   {isUpdating ? (
@@ -1177,9 +1165,23 @@ export default function App() {
               onChangeUnit={setUnit}
               onSaveSettings={handleSaveSettings}
               onOpenRoutersTab={featureVisibility.agent ? openRoutersAndAgent : undefined}
+              activeSection={settingsSection}
+              onChangeSection={setSettingsSection}
             />
           )}
         </main>
+        <footer className="px-4 sm:px-6 py-3.5 border-t app-border-frame lg:rounded-b-[13px] flex flex-wrap items-center justify-between gap-2 text-[11px] app-text-muted">
+          <span className="tabular-nums">
+            OrbiFlow · {snapshot.probe.hostname} ({snapshot.probe.iface})
+          </span>
+          <span className="font-mono tabular-nums">
+            {snapshot.probe.mode === 'live'
+              ? 'Live telemetry stream'
+              : snapshot.probe.mode === 'simulator'
+                ? 'Simulator active'
+                : 'Awaiting router agent'}
+          </span>
+        </footer>
       </div>
 
       <FlowInspectorDrawer
@@ -1189,6 +1191,18 @@ export default function App() {
         theme={activeTheme}
         onClose={() => setSelectedFlow(null)}
         onFilterByHost={handleFilterConnections}
+      />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        hosts={snapshot.hosts}
+        featureVisibility={featureVisibility}
+        paused={paused}
+        themeMode={themeMode}
+        sidebarCollapsed={sidebarCollapsed}
+        canRunSpeedTest={featureVisibility.speedTest}
+        onExecute={handlePaletteAction}
       />
     </div>
   );
