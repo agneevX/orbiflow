@@ -601,12 +601,36 @@
   }
 }
 
+.flow-dash-rx {
+  stroke-dasharray: 6 8;
+  animation: flow-dash-reverse 0.9s linear infinite;
+}
+
+.flow-dash-tx {
+  stroke-dasharray: 6 8;
+  animation: flow-dash-forward 0.9s linear infinite;
+}
+
+@keyframes flow-dash-forward {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+@keyframes flow-dash-reverse {
+  to {
+    stroke-dashoffset: 28;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .drawer-backdrop,
   .drawer-panel-left,
   .drawer-panel-right,
   .palette-panel,
-  .lx-pulse-dot {
+  .lx-pulse-dot,
+  .flow-dash-rx,
+  .flow-dash-tx {
     animation: none;
   }
 }

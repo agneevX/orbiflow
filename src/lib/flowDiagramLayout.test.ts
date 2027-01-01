@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ClientDestinationLink, FlowSampleSnapshot } from '../types/telemetry';
 import {
+  FLOW_DIAGRAM_HEIGHT,
   MIN_LIVE_FLOW_BPS,
+  OTHER_CLIENTS_NODE_ID,
+  OTHER_SERVICES_NODE_ID,
   computeCenteredAnchorYs,
   computeFlowDiagramLayout,
   selectFlowsForGraphView,
@@ -184,4 +187,88 @@ test('computeFlowDiagramLayout keeps svgHeight and per-column node heights const
   assert.equal(sampleA.serviceNodes[0].height, sampleA.serviceNodes[1].height);
   assert.equal(sampleA.serviceNodes[0].height, sampleB.serviceNodes[0].height);
 });
+
+test('computeFlowDiagramLayout rolls overflow devices and services into +N other nodes while conserving totals', () => {
+  const links = [
+    makeLink('192.168.1.10', 'MacBook', 'YouTube', 5_000_000, { rxBps: 4_500_000, txBps: 500_000, flowCount: 3 }),
+    makeLink('192.168.1.11', 'Apple TV', 'Netflix', 4_000_000, { rxBps: 3_800_000, txBps: 200_000, flowCount: 2 }),
+    makeLink('192.168.1.12', 'PS5', 'Steam', 3_000_000, { rxBps: 2_500_000, txBps: 500_000, flowCount: 4 }),
+    makeLink('192.168.1.13', 'iPhone', 'Twitch', 2_000_000, { rxBps: 1_900_000, txBps: 100_000, flowCount: 1 }),
+    makeLink('192.168.1.14', 'iPad', 'Disney+', 1_500_000, { rxBps: 1_400_000, txBps: 100_000, flowCount: 1 }),
+    makeLink('192.168.1.10', 'MacBook', 'iCloud', 1_000_000, { rxBps: 200_000, txBps: 800_000, flowCount: 2 }),
+    makeLink('192.168.1.11', 'Apple TV', 'Spotify', 500_000, { rxBps: 400_000, txBps: 100_000, flowCount: 1 }),
+  ];
+
+  const layout = computeFlowDiagramLayout(links, {
+    ribbonColors: ['#16a34a', '#2563eb', '#ea580c'],
+    rxColor: '#16a34a',
+  });
+
+  // 3 visible devices + 1 "+2 other devices" node
+  assert.equal(layout.clientNodes.length, 4);
+  const otherClient = layout.clientNodes.find((n) => n.id === OTHER_CLIENTS_NODE_ID);
+  assert.ok(otherClient, 'expected +N other devices node');
+  assert.equal(otherClient.isOther, true);
+  assert.equal(otherClient.otherCount, 2);
+  assert.equal(otherClient.label, '+2 other devices');
+  assert.equal(otherClient.bps, 3_500_000);
+
+  // 5 visible services + 1 "+2 other services" node
+  assert.equal(layout.serviceNodes.length, 6);
+  const otherService = layout.serviceNodes.find((n) => n.id === OTHER_SERVICES_NODE_ID);
+  assert.ok(otherService, 'expected +N other services node');
+  assert.equal(otherService.isOther, true);
+  assert.equal(otherService.otherCount, 2);
+  assert.equal(otherService.label, '+2 other services');
+
+  // Exact conservation across totals, clients, services, and ribbons
+  const sum = (arr: number[]) => arr.reduce((a, b) => a + b, 0);
+  const expectedTotal = sum(links.map((l) => l.totalBps));
+  const expectedRx = sum(links.map((l) => l.rxBps));
+  const expectedTx = sum(links.map((l) => l.txBps));
+  const expectedFlows = sum(links.map((l) => l.flowCount));
+
+  assert.equal(layout.totalBps, expectedTotal);
+  assert.equal(layout.totalRxBps, expectedRx);
+  assert.equal(layout.totalTxBps, expectedTx);
+  assert.equal(layout.totalFlowCount, expectedFlows);
+  assert.equal(sum(layout.clientNodes.map((n) => n.bps)), expectedTotal);
+  assert.equal(sum(layout.serviceNodes.map((n) => n.bps)), expectedTotal);
+  assert.equal(sum(layout.ribbons.map((r) => r.link.totalBps)), expectedTotal);
+  assert.equal(sum(layout.ribbons.map((r) => r.link.rxBps)), expectedRx);
+  assert.equal(sum(layout.ribbons.map((r) => r.link.txBps)), expectedTx);
+
+  // Height stays strictly constant and nodes keep uniform height per column
+  assert.equal(layout.svgHeight, FLOW_DIAGRAM_HEIGHT);
+  assert.ok(layout.clientNodes.every((n) => n.height === layout.clientNodes[0].height));
+  assert.ok(layout.serviceNodes.every((n) => n.height === layout.serviceNodes[0].height));
+  // Ensure every node fits inside SVG bounds
+  for (const n of [...layout.clientNodes, ...layout.serviceNodes]) {
+    assert.ok(n.y >= 0 && n.y + n.height <= FLOW_DIAGRAM_HEIGHT);
+  }
+});
+
+test('computeFlowDiagramLayout keeps explicit node IDs when a service name mimics the other label', () => {
+  const links = [
+    makeLink('192.168.1.10', 'MacBook', '+1 other service', 6_000_000),
+    makeLink('192.168.1.11', 'TV', 'Netflix', 5_000_000),
+    makeLink('192.168.1.12', 'PS5', 'Steam', 4_000_000),
+    makeLink('192.168.1.10', 'MacBook', 'YouTube', 3_000_000),
+    makeLink('192.168.1.11', 'TV', 'Twitch', 2_000_000),
+    makeLink('192.168.1.12', 'PS5', 'Spotify', 1_000_000),
+  ];
+
+  const layout = computeFlowDiagramLayout(links, {
+    ribbonColors: ['#16a34a', '#2563eb', '#ea580c'],
+    rxColor: '#16a34a',
+  });
+
+  const mimicRibbon = layout.ribbons.find((r) => r.key === 'internet:192.168.1.10=>+1 other service');
+  const otherRibbon = layout.ribbons.find((r) => r.key === `internet:192.168.1.12=>${OTHER_SERVICES_NODE_ID}`);
+  assert.ok(mimicRibbon, 'visible service named "+1 other service" must link to its own node');
+  assert.equal(mimicRibbon.involvesOther, false);
+  assert.ok(otherRibbon, 'overflow service must link to OTHER_SERVICES_NODE_ID');
+  assert.equal(otherRibbon.involvesOther, true);
+});
+
 

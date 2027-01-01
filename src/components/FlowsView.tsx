@@ -161,7 +161,8 @@ export function FlowsView({
       if (q) {
         const hay =
           `${f.srcIp} ${f.srcHost} ${f.dstIp} ${f.dstHost || ''} ${f.dstService} ${f.dstCategory} ${f.app} ${f.sport} ${f.dport}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const tokens = q.split(/\s+/).filter(Boolean);
+        if (!tokens.every((tok) => hay.includes(tok))) return false;
       }
       return true;
     });

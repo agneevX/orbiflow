@@ -548,6 +548,8 @@ export function OverviewView({
             unit={unit}
             theme={theme}
             onSelectFilter={onSelectFilter}
+            onOpenHosts={onOpenHosts}
+            onViewAllFlows={onViewAllFlows}
           />
         </section>
       )}

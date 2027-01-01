@@ -10,11 +10,16 @@ export interface PositionedFlowNode {
   label: string;
   subLabel: string;
   bps: number;
+  rxBps: number;
+  txBps: number;
   bytes: number;
+  flowCount: number;
   x: number;
   y: number;
   height: number;
   color: string;
+  isOther?: boolean;
+  otherCount?: number;
 }
 
 export interface FlowRibbonGeometry {
@@ -27,6 +32,7 @@ export interface FlowRibbonGeometry {
   path: string;
   thickness: number;
   color: string;
+  involvesOther?: boolean;
 }
 
 export interface FlowDiagramLayout {
@@ -35,6 +41,11 @@ export interface FlowDiagramLayout {
   clientNodes: PositionedFlowNode[];
   serviceNodes: PositionedFlowNode[];
   ribbons: FlowRibbonGeometry[];
+  totalBps: number;
+  totalRxBps: number;
+  totalTxBps: number;
+  totalBytes: number;
+  totalFlowCount: number;
 }
 
 export type GraphFlowSelection =
@@ -57,7 +68,9 @@ export const MAX_FLOW_DESTINATIONS = 5;
 export const MIN_LIVE_FLOW_BPS = MIN_TANGIBLE_BPS;
 export const FLOW_NODE_WIDTH = 192;
 export const FLOW_DIAGRAM_WIDTH = 860;
-export const FLOW_DIAGRAM_HEIGHT = 256;
+export const FLOW_DIAGRAM_HEIGHT = 264;
+export const OTHER_CLIENTS_NODE_ID = '__other_clients__';
+export const OTHER_SERVICES_NODE_ID = '__other_services__';
 export const POINT_MATCH_TOLERANCE_MS = 6_000;
 
 export function isInternetFlowLink(link: ClientDestinationLink): boolean {
@@ -357,46 +370,113 @@ export function computeFlowDiagramLayout(
 ): FlowDiagramLayout {
   const svgWidth = options.svgWidth ?? FLOW_DIAGRAM_WIDTH;
   const svgHeight = options.svgHeight ?? FLOW_DIAGRAM_HEIGHT;
-  const padY = 10;
-  const gap = 8;
+  const padY = 8;
+  const gap = 6;
   const usableH = svgHeight - padY * 2;
+  const otherColor = '#71717a';
 
   const internetLinks = scopedLinks.filter(
     (l) => isInternetFlowLink(l) && l.totalBps > 0
   );
 
-  const clientTotals = new Map<string, { name: string; bps: number; bytes: number }>();
+  let totalBps = 0;
+  let totalRxBps = 0;
+  let totalTxBps = 0;
+  let totalBytes = 0;
+  let totalFlowCount = 0;
+
+  interface NodeAgg {
+    name: string;
+    bps: number;
+    rxBps: number;
+    txBps: number;
+    bytes: number;
+    flowCount: number;
+    isOther?: boolean;
+    otherCount?: number;
+  }
+
+  const clientTotals = new Map<string, NodeAgg>();
   for (const l of internetLinks) {
-    const c = clientTotals.get(l.clientIp) || { name: l.clientName, bps: 0, bytes: 0 };
-    c.name = l.clientName;
+    totalBps += l.totalBps;
+    totalRxBps += l.rxBps;
+    totalTxBps += l.txBps;
+    totalBytes += l.totalBytes;
+    totalFlowCount += l.flowCount;
+
+    const c = clientTotals.get(l.clientIp) || {
+      name: l.clientName,
+      bps: 0,
+      rxBps: 0,
+      txBps: 0,
+      bytes: 0,
+      flowCount: 0,
+    };
+    c.name = l.clientName || c.name;
     c.bps += l.totalBps;
+    c.rxBps += l.rxBps;
+    c.txBps += l.txBps;
     c.bytes += l.totalBytes;
+    c.flowCount += l.flowCount;
     clientTotals.set(l.clientIp, c);
   }
 
-  const topClients = Array.from(clientTotals.entries())
-    .sort(
-      (a, b) =>
-        b[1].bps - a[1].bps ||
-        b[1].bytes - a[1].bytes ||
-        a[0].localeCompare(b[0])
-    )
-    .slice(0, MAX_FLOW_DEVICES);
+  const sortedClients = Array.from(clientTotals.entries()).sort(
+    (a, b) =>
+      b[1].bps - a[1].bps ||
+      b[1].bytes - a[1].bytes ||
+      a[0].localeCompare(b[0])
+  );
 
-  const clientSet = new Set(topClients.map(([ip]) => ip));
-  const linksForTopClients = internetLinks.filter((l) => clientSet.has(l.clientIp));
+  const visibleClients = sortedClients.slice(0, MAX_FLOW_DEVICES);
+  const overflowClients = sortedClients.slice(MAX_FLOW_DEVICES);
+  const visibleClientSet = new Set(visibleClients.map(([ip]) => ip));
 
-  const serviceTotals = new Map<string, { bps: number; bytes: number }>();
-  for (const l of linksForTopClients) {
-    const s = serviceTotals.get(l.service) || { bps: 0, bytes: 0 };
+  const clientEntries: Array<[string, NodeAgg]> = [...visibleClients];
+  if (overflowClients.length > 0) {
+    const otherAgg: NodeAgg = {
+      name: `+${overflowClients.length} other ${overflowClients.length === 1 ? 'device' : 'devices'}`,
+      bps: 0,
+      rxBps: 0,
+      txBps: 0,
+      bytes: 0,
+      flowCount: 0,
+      isOther: true,
+      otherCount: overflowClients.length,
+    };
+    for (const [, v] of overflowClients) {
+      otherAgg.bps += v.bps;
+      otherAgg.rxBps += v.rxBps;
+      otherAgg.txBps += v.txBps;
+      otherAgg.bytes += v.bytes;
+      otherAgg.flowCount += v.flowCount;
+    }
+    clientEntries.push([OTHER_CLIENTS_NODE_ID, otherAgg]);
+  }
+
+  // Group ALL internet services across both top and overflow clients so totals match 100%
+  const serviceTotals = new Map<string, NodeAgg>();
+  for (const l of internetLinks) {
+    const s = serviceTotals.get(l.service) || {
+      name: l.service,
+      bps: 0,
+      rxBps: 0,
+      txBps: 0,
+      bytes: 0,
+      flowCount: 0,
+    };
     s.bps += l.totalBps;
+    s.rxBps += l.rxBps;
+    s.txBps += l.txBps;
     s.bytes += l.totalBytes;
+    s.flowCount += l.flowCount;
     serviceTotals.set(l.service, s);
   }
 
+  // Guarantee the top service of each visible top client stays visible
   const guaranteedServices = new Set<string>();
-  for (const [clientIp] of topClients) {
-    const bestForClient = linksForTopClients
+  for (const [clientIp] of visibleClients) {
+    const bestForClient = internetLinks
       .filter((l) => l.clientIp === clientIp)
       .sort(
         (a, b) =>
@@ -416,9 +496,8 @@ export function computeFlowDiagramLayout(
       a[0].localeCompare(b[0])
   );
 
-  const chosenServices: Array<[string, { bps: number; bytes: number }]> = [];
+  const chosenServices: Array<[string, NodeAgg]> = [];
   const chosenServiceKeys = new Set<string>();
-
   for (const entry of sortedServices) {
     if (guaranteedServices.has(entry[0]) && !chosenServiceKeys.has(entry[0])) {
       chosenServices.push(entry);
@@ -433,7 +512,7 @@ export function computeFlowDiagramLayout(
     }
   }
 
-  const topServices = chosenServices
+  const visibleServices = chosenServices
     .sort(
       (a, b) =>
         b[1].bps - a[1].bps ||
@@ -442,11 +521,34 @@ export function computeFlowDiagramLayout(
     )
     .slice(0, MAX_FLOW_DESTINATIONS);
 
-  const serviceSet = new Set(topServices.map(([srv]) => srv));
+  const visibleServiceSet = new Set(visibleServices.map(([srv]) => srv));
+  const overflowServices = sortedServices.filter(([srv]) => !visibleServiceSet.has(srv));
 
-  const distributeNodes = <T,>(
-    items: Array<[string, T]>,
-    getLabel: (k: string, v: T) => { label: string; sub: string; bps: number; bytes: number },
+  const serviceEntries: Array<[string, NodeAgg]> = [...visibleServices];
+  if (overflowServices.length > 0) {
+    const otherSrvAgg: NodeAgg = {
+      name: `+${overflowServices.length} other ${overflowServices.length === 1 ? 'service' : 'services'}`,
+      bps: 0,
+      rxBps: 0,
+      txBps: 0,
+      bytes: 0,
+      flowCount: 0,
+      isOther: true,
+      otherCount: overflowServices.length,
+    };
+    for (const [, v] of overflowServices) {
+      otherSrvAgg.bps += v.bps;
+      otherSrvAgg.rxBps += v.rxBps;
+      otherSrvAgg.txBps += v.txBps;
+      otherSrvAgg.bytes += v.bytes;
+      otherSrvAgg.flowCount += v.flowCount;
+    }
+    serviceEntries.push([OTHER_SERVICES_NODE_ID, otherSrvAgg]);
+  }
+
+  const distributeNodes = (
+    items: Array<[string, NodeAgg]>,
+    getSubLabel: (v: NodeAgg) => string,
     x: number,
     usePalette: boolean,
     preferredHeight: number
@@ -455,23 +557,30 @@ export function computeFlowDiagramLayout(
     const count = items.length;
     const totalGap = gap * Math.max(0, count - 1);
     const avail = Math.max(44, usableH - totalGap);
-    // Keep node heights uniform and independent of instantaneous bps so 3s live ticks
-    // never resize boxes or cause vertical jitter; ribbon thickness encodes bandwidth share.
+    // Uniform heights per column independent of instantaneous bps so 3s ticks never bounce.
     const nodeH = Math.max(36, Math.min(preferredHeight, Math.floor(avail / count)));
 
     let cursorY = padY;
     return items.map(([key, v]) => {
-      const info = getLabel(key, v);
       const node: PositionedFlowNode = {
         id: key,
-        label: info.label,
-        subLabel: info.sub,
-        bps: info.bps,
-        bytes: info.bytes,
+        label: v.name,
+        subLabel: getSubLabel(v),
+        bps: v.bps,
+        rxBps: v.rxBps,
+        txBps: v.txBps,
+        bytes: v.bytes,
+        flowCount: v.flowCount,
         x,
         y: cursorY,
         height: nodeH,
-        color: usePalette ? pickStableRibbonColor(key, options.ribbonColors) : options.rxColor,
+        color: v.isOther
+          ? otherColor
+          : usePalette
+            ? pickStableRibbonColor(key, options.ribbonColors)
+            : options.rxColor,
+        isOther: v.isOther,
+        otherCount: v.otherCount,
       };
       cursorY += nodeH + gap;
       return node;
@@ -479,16 +588,16 @@ export function computeFlowDiagramLayout(
   };
 
   const clientNodes = distributeNodes(
-    topClients,
-    (ip, v) => ({ label: v.name, sub: ip, bps: v.bps, bytes: v.bytes }),
+    clientEntries,
+    (v) => (v.isOther ? `${v.flowCount} conn` : v.name),
     1,
     true,
-    52
+    50
   );
 
   const serviceNodes = distributeNodes(
-    topServices,
-    (srv, v) => ({ label: srv, sub: formatBytes(v.bytes), bps: v.bps, bytes: v.bytes }),
+    serviceEntries,
+    (v) => formatBytes(v.bytes),
     svgWidth - (FLOW_NODE_WIDTH + 1),
     false,
     40
@@ -508,11 +617,54 @@ export function computeFlowDiagramLayout(
   const clientNodeMap = new Map(clientNodes.map((n) => [n.id, n]));
   const serviceNodeMap = new Map(serviceNodes.map((n) => [n.id, n]));
 
-  const filteredLinks = linksForTopClients
-    .filter((l) => clientSet.has(l.clientIp) && serviceSet.has(l.service))
-    .sort((a, b) => a.clientIp.localeCompare(b.clientIp) || a.service.localeCompare(b.service));
+  // Roll links through visible or +N other nodes so every bps is accounted for accurately
+  interface MergedLinkEntry {
+    srcId: string;
+    dstId: string;
+    link: ClientDestinationLink;
+  }
+  const mergedLinkMap = new Map<string, MergedLinkEntry>();
+  for (const l of internetLinks) {
+    const srcId = visibleClientSet.has(l.clientIp) ? l.clientIp : OTHER_CLIENTS_NODE_ID;
+    const dstId = visibleServiceSet.has(l.service) ? l.service : OTHER_SERVICES_NODE_ID;
+    if (!clientNodeMap.has(srcId) || !serviceNodeMap.has(dstId)) continue;
 
-  const maxLinkWeight = Math.max(1, ...filteredLinks.map((l) => l.totalBps));
+    const srcNode = clientNodeMap.get(srcId)!;
+    const dstNode = serviceNodeMap.get(dstId)!;
+    const key = `internet:${srcId}=>${dstId}`;
+    const cur = mergedLinkMap.get(key);
+    if (cur) {
+      cur.link.rxBps += l.rxBps;
+      cur.link.txBps += l.txBps;
+      cur.link.totalBps += l.totalBps;
+      cur.link.totalBytes += l.totalBytes;
+      cur.link.flowCount += l.flowCount;
+    } else {
+      mergedLinkMap.set(key, {
+        srcId,
+        dstId,
+        link: {
+          clientIp: srcId,
+          clientName: srcNode.label,
+          service: dstId === OTHER_SERVICES_NODE_ID ? dstNode.label : l.service,
+          category: dstId === OTHER_SERVICES_NODE_ID ? 'Other' : l.category,
+          scope: 'internet',
+          dstIp: dstId === OTHER_SERVICES_NODE_ID ? undefined : l.dstIp,
+          rxBps: l.rxBps,
+          txBps: l.txBps,
+          totalBps: l.totalBps,
+          totalBytes: l.totalBytes,
+          flowCount: l.flowCount,
+        },
+      });
+    }
+  }
+
+  const filteredEntries = Array.from(mergedLinkMap.values()).sort(
+    (a, b) => a.srcId.localeCompare(b.srcId) || a.dstId.localeCompare(b.dstId)
+  );
+
+  const maxLinkWeight = Math.max(1, ...filteredEntries.map((e) => e.link.totalBps));
 
   interface RibbonCandidate {
     key: string;
@@ -520,19 +672,21 @@ export function computeFlowDiagramLayout(
     src: PositionedFlowNode;
     dst: PositionedFlowNode;
     thickness: number;
+    involvesOther: boolean;
   }
 
-  const candidates: RibbonCandidate[] = filteredLinks.map((l) => {
-    const src = clientNodeMap.get(l.clientIp)!;
-    const dst = serviceNodeMap.get(l.service)!;
+  const candidates: RibbonCandidate[] = filteredEntries.map(({ srcId, dstId, link: l }) => {
+    const src = clientNodeMap.get(srcId)!;
+    const dst = serviceNodeMap.get(dstId)!;
     const weight = Math.max(1, l.totalBps);
     const thickness = Math.max(2.5, Math.min(13, (weight / maxLinkWeight) * 12));
     return {
-      key: `internet:${l.clientIp}=>${l.service}`,
+      key: `internet:${src.id}=>${dst.id}`,
       link: l,
       src,
       dst,
       thickness,
+      involvesOther: Boolean(src.isOther || dst.isOther),
     };
   });
 
@@ -599,8 +753,20 @@ export function computeFlowDiagramLayout(
       path: `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`,
       thickness: c.thickness,
       color: c.src.color,
+      involvesOther: c.involvesOther,
     };
   });
 
-  return { svgWidth, svgHeight, clientNodes, serviceNodes, ribbons };
+  return {
+    svgWidth,
+    svgHeight,
+    clientNodes,
+    serviceNodes,
+    ribbons,
+    totalBps,
+    totalRxBps,
+    totalTxBps,
+    totalBytes,
+    totalFlowCount,
+  };
 }
