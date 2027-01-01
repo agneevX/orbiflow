@@ -843,7 +843,7 @@ export function HostsView({
                                         host.linkRadioOrPort !== 'Wired Backhaul'
                                       ? host.linkRadioOrPort
                                       : undefined,
-                                  host.backhaulSignalDbm !== undefined
+                                  host.backhaulType === 'wifi' && host.backhaulSignalDbm !== undefined
                                     ? `${host.backhaulSignalDbm} dBm`
                                     : undefined,
                                   'Main Router',

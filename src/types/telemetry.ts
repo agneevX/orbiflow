@@ -189,6 +189,8 @@ export interface SatelliteInfoEntry {
   backhaulType: 'ethernet' | 'wifi';
   backhaulStatus?: string;
   backhaulSpeedMbps?: number;
+  backhaulRxMbps?: number;
+  backhaulTxMbps?: number;
   signalDbm?: number;
   band?: string;
 }
@@ -210,6 +212,8 @@ export interface SatelliteTelemetry {
   backhaulType: 'ethernet' | 'wifi';
   backhaulIface: string;
   backhaulSpeedMbps: number;
+  backhaulRxMbps?: number;
+  backhaulTxMbps?: number;
   backhaulSignalDbm?: number;
   backhaulStatus?: string;
   rxBps: number;

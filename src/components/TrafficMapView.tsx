@@ -738,9 +738,14 @@ export function TrafficMapView({
         connected: sat.connected,
         parentKey: effectiveParentId === 'router' ? 'router' : `sat:${effectiveParentId}`,
         parentName: effectiveParentId === 'router' ? undefined : parentName,
-        backhaulLabel: formatLinkSpeed(sat.backhaulSpeedMbps, sat.backhaulType, sat.connected),
+        backhaulLabel:
+          sat.backhaulType === 'wifi' && (sat.backhaulRxMbps || sat.backhaulTxMbps)
+            ? sat.connected
+              ? formatWifiRatesLabel(sat.backhaulRxMbps, sat.backhaulTxMbps, sat.backhaulSpeedMbps)
+              : 'Down'
+            : formatLinkSpeed(sat.backhaulSpeedMbps, sat.backhaulType, sat.connected),
         backhaulType: sat.backhaulType,
-        backhaulSignalDbm: sat.backhaulSignalDbm,
+        backhaulSignalDbm: sat.backhaulType === 'wifi' ? sat.backhaulSignalDbm : undefined,
         rxBps: sat.rxBps > 0 ? sat.rxBps : childRx,
         txBps: sat.txBps > 0 ? sat.txBps : childTx,
         ports: sat.ports,
@@ -868,9 +873,6 @@ export function TrafficMapView({
                           {col.backhaulLabel}
                         </span>
                       </>
-                    )}
-                    {col.backhaulSignalDbm !== undefined && (
-                      <span>({col.backhaulSignalDbm} dBm)</span>
                     )}
                   </div>
                   {col.parentName && (
@@ -1552,11 +1554,20 @@ export function TrafficMapView({
                   <div className="flex items-center justify-between">
                     <span>Backhaul Link Rate</span>
                     <span className="font-mono app-text-secondary tabular-nums">
-                      {formatLinkSpeed(
-                        inspectorData.sat.backhaulSpeedMbps,
-                        inspectorData.sat.backhaulType,
-                        inspectorData.sat.connected
-                      )}
+                      {inspectorData.sat.backhaulType === 'wifi' &&
+                      (inspectorData.sat.backhaulRxMbps || inspectorData.sat.backhaulTxMbps)
+                        ? inspectorData.sat.connected
+                          ? formatWifiRatesLabel(
+                              inspectorData.sat.backhaulRxMbps,
+                              inspectorData.sat.backhaulTxMbps,
+                              inspectorData.sat.backhaulSpeedMbps
+                            )
+                          : 'Down'
+                        : formatLinkSpeed(
+                            inspectorData.sat.backhaulSpeedMbps,
+                            inspectorData.sat.backhaulType,
+                            inspectorData.sat.connected
+                          )}
                     </span>
                   </div>
                   {inspectorData.sat.backhaulStatus && (
@@ -1567,14 +1578,15 @@ export function TrafficMapView({
                       </span>
                     </div>
                   )}
-                  {inspectorData.sat.backhaulSignalDbm !== undefined && (
-                    <div className="flex items-center justify-between">
-                      <span>Backhaul Signal</span>
-                      <span className="font-mono app-text-secondary tabular-nums">
-                        {inspectorData.sat.backhaulSignalDbm} dBm
-                      </span>
-                    </div>
-                  )}
+                  {inspectorData.sat.backhaulType === 'wifi' &&
+                    inspectorData.sat.backhaulSignalDbm !== undefined && (
+                      <div className="flex items-center justify-between">
+                        <span>Backhaul Signal</span>
+                        <span className="font-mono app-text-secondary tabular-nums">
+                          {inspectorData.sat.backhaulSignalDbm} dBm
+                        </span>
+                      </div>
+                    )}
                   <div className="flex items-center justify-between">
                     <span>Telemetry Source</span>
                     <span className="font-mono app-text-secondary">

@@ -504,6 +504,8 @@ export function convertProbeToTelemetry(
   let backhaulType: 'ethernet' | 'wifi' = 'ethernet';
   let backhaulIface = '';
   let backhaulSpeedMbps = 0;
+  let backhaulRxMbps: number | undefined;
+  let backhaulTxMbps: number | undefined;
   let backhaulRxBytes = 0;
   let backhaulTxBytes = 0;
   let uplinkSwitchPortNum: number | undefined;
@@ -517,7 +519,9 @@ export function convertProbeToTelemetry(
       switchPortById.get(explicitName)
     : undefined;
 
-  const resolveWifiBackhaulSpeed = (ifaceName: string): number => {
+  const resolveWifiBackhaulRates = (
+    ifaceName: string
+  ): { speedMbps: number; rxMbps?: number; txMbps?: number } => {
     const wi = wifiInfoByIface.get(ifaceName);
     const iwRate = wi && wi.bitRateMbps > 0 ? wi.bitRateMbps : 0;
     const stationsOnIface = parsed.wifiStations.filter((s) => s.iface === ifaceName);
@@ -525,15 +529,34 @@ export function convertProbeToTelemetry(
       wi?.bssid && stationsOnIface.some((s) => s.mac === wi.bssid)
         ? stationsOnIface.filter((s) => s.mac === wi.bssid)
         : stationsOnIface;
-    let staBestRate = 0;
+    let staRxMbps = 0;
+    let staTxMbps = 0;
     for (const s of matchedStations) {
-      staBestRate = Math.max(staBestRate, s.txRateMbps || 0, s.rxRateMbps || 0);
+      if ((s.rxRateMbps || 0) > staRxMbps) staRxMbps = s.rxRateMbps || 0;
+      if ((s.txRateMbps || 0) > staTxMbps) staTxMbps = s.txRateMbps || 0;
     }
-    const bestRadioRate = Math.max(iwRate, staBestRate);
-    if (bestRadioRate > 0) return bestRadioRate;
+    const staBestRate = Math.max(staRxMbps, staTxMbps);
+    // Prefer real per-station negotiated RX/TX rates; iwconfig Bit Rate often reports radio max capability (e.g. 1.733 Gb/s).
+    if (staBestRate > 0) {
+      return {
+        speedMbps: staBestRate,
+        ...(staRxMbps > 0 ? { rxMbps: staRxMbps } : {}),
+        ...(staTxMbps > 0 ? { txMbps: staTxMbps } : {}),
+      };
+    }
+    if (iwRate > 0) return { speedMbps: iwRate };
     const ifaceObj = ifaceByName.get(ifaceName);
-    if (ifaceObj && ifaceObj.isWireless && ifaceObj.speedMbps > 0) return ifaceObj.speedMbps;
-    return 0;
+    if (ifaceObj && ifaceObj.isWireless && ifaceObj.speedMbps > 0) {
+      return { speedMbps: ifaceObj.speedMbps };
+    }
+    return { speedMbps: 0 };
+  };
+
+  const applyWifiBackhaulRates = (ifaceName: string) => {
+    const rates = resolveWifiBackhaulRates(ifaceName);
+    backhaulSpeedMbps = rates.speedMbps;
+    backhaulRxMbps = rates.rxMbps;
+    backhaulTxMbps = rates.txMbps;
   };
 
   const selectBestActiveSwitchPort = () => {
@@ -560,10 +583,11 @@ export function convertProbeToTelemetry(
     backhaulType = explicitIface.isWireless ? 'wifi' : 'ethernet';
     backhaulIface = explicitIface.name;
     backhaulBridgePortNum = bridgePortNumByIface.get(explicitIface.name) ?? backhaulBridgePortNum;
-    backhaulSpeedMbps =
-      backhaulType === 'wifi'
-        ? resolveWifiBackhaulSpeed(explicitIface.name)
-        : explicitIface.speedMbps;
+    if (backhaulType === 'wifi') {
+      applyWifiBackhaulRates(explicitIface.name);
+    } else {
+      backhaulSpeedMbps = explicitIface.speedMbps;
+    }
     backhaulRxBytes = explicitIface.rxBytes;
     backhaulTxBytes = explicitIface.txBytes;
   } else if (gatewayBridgeIface) {
@@ -577,7 +601,7 @@ export function convertProbeToTelemetry(
     if (isWifiBackhaul) {
       backhaulType = 'wifi';
       backhaulIface = gatewayBridgeIface;
-      backhaulSpeedMbps = resolveWifiBackhaulSpeed(gatewayBridgeIface);
+      applyWifiBackhaulRates(gatewayBridgeIface);
       backhaulRxBytes = gwIfaceObj?.rxBytes || 0;
       backhaulTxBytes = gwIfaceObj?.txBytes || 0;
     } else {
@@ -620,7 +644,7 @@ export function convertProbeToTelemetry(
     backhaulType = 'wifi';
     backhaulIface = associatedStaWifi.iface;
     backhaulBridgePortNum = bridgePortNumByIface.get(associatedStaWifi.iface) ?? backhaulBridgePortNum;
-    backhaulSpeedMbps = resolveWifiBackhaulSpeed(associatedStaWifi.iface);
+    applyWifiBackhaulRates(associatedStaWifi.iface);
     backhaulRxBytes = staIfaceObj?.rxBytes || 0;
     backhaulTxBytes = staIfaceObj?.txBytes || 0;
   } else {
@@ -650,7 +674,7 @@ export function convertProbeToTelemetry(
       backhaulType = 'wifi';
       backhaulIface = wifiBackhaul?.name || 'ath2';
       backhaulBridgePortNum = bridgePortNumByIface.get(backhaulIface) ?? backhaulBridgePortNum;
-      backhaulSpeedMbps = resolveWifiBackhaulSpeed(backhaulIface);
+      applyWifiBackhaulRates(backhaulIface);
       backhaulRxBytes = wifiBackhaul?.rxBytes || 0;
       backhaulTxBytes = wifiBackhaul?.txBytes || 0;
     }
@@ -660,7 +684,6 @@ export function convertProbeToTelemetry(
   let backhaulSignalDbm: number | undefined;
   let backhaulStatus: string | undefined;
   if (matchedSatInfo) {
-    backhaulSignalDbm = matchedSatInfo.signalDbm;
     backhaulStatus = matchedSatInfo.backhaulStatus;
     if (!explicitName) {
       if (matchedSatInfo.backhaulType === 'wifi' && backhaulType !== 'wifi') {
@@ -674,10 +697,17 @@ export function convertProbeToTelemetry(
         uplinkSwitchPortNum = undefined;
         backhaulIface = associatedStaWifi?.iface || wifiBackhaul?.name || matchedSatInfo.band || 'ath2';
         backhaulBridgePortNum = bridgePortNumByIface.get(backhaulIface) ?? backhaulBridgePortNum;
-        // Never leak the previous Ethernet speed (e.g. 1000 Mbps) into a Wi-Fi backhaul link
-        const radioSpeed = resolveWifiBackhaulSpeed(backhaulIface);
-        const satInfoSpeed = matchedSatInfo.backhaulSpeedMbps || 0;
-        backhaulSpeedMbps = Math.max(radioSpeed, satInfoSpeed);
+        // Prefer live radio station negotiated RX/TX rates over satelliteinfo's static/max link rate
+        const radioRates = resolveWifiBackhaulRates(backhaulIface);
+        if (radioRates.speedMbps > 0) {
+          backhaulSpeedMbps = radioRates.speedMbps;
+          backhaulRxMbps = radioRates.rxMbps;
+          backhaulTxMbps = radioRates.txMbps;
+        } else {
+          backhaulSpeedMbps = matchedSatInfo.backhaulSpeedMbps || 0;
+          backhaulRxMbps = matchedSatInfo.backhaulRxMbps;
+          backhaulTxMbps = matchedSatInfo.backhaulTxMbps;
+        }
         if (wifiBackhaul) {
           backhaulRxBytes = wifiBackhaul.rxBytes;
           backhaulTxBytes = wifiBackhaul.txBytes;
@@ -691,6 +721,8 @@ export function convertProbeToTelemetry(
           (i) => !i.isWireless && /^(eth|en|lan|wan)/i.test(i.name) && (i.operstate === 'up' || i.speedMbps > 0)
         );
         backhaulType = 'ethernet';
+        backhaulRxMbps = undefined;
+        backhaulTxMbps = undefined;
         // Never leak the previous Wi-Fi PHY rate into an Ethernet backhaul link; prefer physical switch negotiation
         if (activeSp) {
           uplinkSwitchPortNum = activeSp.portNum;
@@ -708,12 +740,20 @@ export function convertProbeToTelemetry(
           backhaulSpeedMbps = matchedSatInfo.backhaulSpeedMbps || 0;
         }
       } else if (matchedSatInfo.backhaulSpeedMbps && matchedSatInfo.backhaulSpeedMbps > 0) {
+        // Keep SSH live negotiated RX/TX rates; only fill from satelliteinfo when SSH had no rate
         if (backhaulType === 'wifi') {
-          backhaulSpeedMbps = Math.max(backhaulSpeedMbps, matchedSatInfo.backhaulSpeedMbps);
+          if (backhaulSpeedMbps <= 0) {
+            backhaulSpeedMbps = matchedSatInfo.backhaulSpeedMbps;
+            backhaulRxMbps = matchedSatInfo.backhaulRxMbps;
+            backhaulTxMbps = matchedSatInfo.backhaulTxMbps;
+          }
         } else if (backhaulSpeedMbps <= 0) {
           backhaulSpeedMbps = matchedSatInfo.backhaulSpeedMbps;
         }
       }
+    }
+    if (backhaulType === 'wifi' && matchedSatInfo.signalDbm !== undefined) {
+      backhaulSignalDbm = matchedSatInfo.signalDbm;
     }
   }
 
@@ -998,7 +1038,9 @@ export function convertProbeToTelemetry(
       backhaulType,
       backhaulIface,
       backhaulSpeedMbps,
-      ...(backhaulSignalDbm !== undefined ? { backhaulSignalDbm } : {}),
+      ...(backhaulType === 'wifi' && backhaulRxMbps !== undefined ? { backhaulRxMbps } : {}),
+      ...(backhaulType === 'wifi' && backhaulTxMbps !== undefined ? { backhaulTxMbps } : {}),
+      ...(backhaulType === 'wifi' && backhaulSignalDbm !== undefined ? { backhaulSignalDbm } : {}),
       ...(backhaulStatus ? { backhaulStatus } : {}),
       rxBps: satRxBps,
       txBps: satTxBps,

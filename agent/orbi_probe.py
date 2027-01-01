@@ -45,8 +45,8 @@ except ImportError:
     threading = None
 import time
 
-PROBE_VERSION = "2.4.0"
-PROBE_HASH = "5ebb9153725f1a02"
+PROBE_VERSION = "2.4.1"
+PROBE_HASH = "f43362dc4d7329bb"
 WS_URL = os.environ.get("ORBIFLOW_WS_URL", "ws://192.168.1.10:3000/ws/ingest")
 AUTH_TOKEN = os.environ.get("ORBIFLOW_PROBE_TOKEN", "")
 WAN_IFACE = os.environ.get("ORBIFLOW_WAN_IFACE", "eth0")
@@ -1176,42 +1176,52 @@ def _normalize_satinfo_item(rec):
     if not ("mac" in entry or "ip" in entry or "name" in entry):
         return None
 
-    best_speed = 0
-    for key in (
-        "link_rate",
-        "linkrate",
-        "phyrate",
-        "phy_rate",
-        "backhaul_link_rate",
-        "backhaul_speed",
-        "speed",
-        "tx_rate",
-        "rx_rate",
-        "rate",
-    ):
-        cand = _parse_satinfo_speed_mbps(norm_rec.get(key))
-        if cand and cand > best_speed:
-            best_speed = cand
+    tx_rate = _parse_satinfo_speed_mbps(norm_rec.get("tx_rate") or norm_rec.get("backhaul_tx_rate"))
+    rx_rate = _parse_satinfo_speed_mbps(norm_rec.get("rx_rate") or norm_rec.get("backhaul_rx_rate"))
+    if tx_rate and tx_rate > 0:
+        entry["backhaulTxMbps"] = tx_rate
+    if rx_rate and rx_rate > 0:
+        entry["backhaulRxMbps"] = rx_rate
+
+    best_speed = max(tx_rate or 0, rx_rate or 0)
+    if best_speed <= 0:
+        for key in (
+            "link_rate",
+            "linkrate",
+            "backhaul_link_rate",
+            "backhaul_speed",
+            "speed",
+            "rate",
+        ):
+            cand = _parse_satinfo_speed_mbps(norm_rec.get(key))
+            if cand and cand > best_speed:
+                best_speed = cand
+    if best_speed <= 0:
+        for key in ("phyrate", "phy_rate"):
+            cand = _parse_satinfo_speed_mbps(norm_rec.get(key))
+            if cand and cand > best_speed:
+                best_speed = cand
     if best_speed > 0:
         entry["backhaulSpeedMbps"] = best_speed
 
-    for key in ("rssi", "signal", "signal_dbm", "backhaul_rssi"):
-        val = norm_rec.get(key)
-        if val is not None:
-            s = str(val).strip()
-            num_s = ""
-            for idx_c, ch in enumerate(s):
-                if ch.isdigit() or (ch == "-" and idx_c == 0):
-                    num_s += ch
-                elif num_s:
-                    break
-            if num_s and num_s != "-":
-                try:
-                    sig = int(num_s)
-                    entry["signalDbm"] = (-95 + sig) if (0 < sig < 100) else sig
-                    break
-                except ValueError:
-                    pass
+    if bh_type == "wifi":
+        for key in ("rssi", "signal", "signal_dbm", "backhaul_rssi"):
+            val = norm_rec.get(key)
+            if val is not None:
+                s = str(val).strip()
+                num_s = ""
+                for idx_c, ch in enumerate(s):
+                    if ch.isdigit() or (ch == "-" and idx_c == 0):
+                        num_s += ch
+                    elif num_s:
+                        break
+                if num_s and num_s != "-":
+                    try:
+                        sig = int(num_s)
+                        entry["signalDbm"] = (-95 + sig) if (0 < sig < 100) else sig
+                        break
+                    except ValueError:
+                        pass
     status_val = (
         norm_rec.get("backhaul_status")
         or norm_rec.get("backhaulstatus")
@@ -1259,9 +1269,8 @@ def _read_backhaul_sta_rates(wifi_ifaces, wifi_tool, wifi_meta):
                         mac = parts[0].lower()
                         tx_m = _parse_satinfo_speed_mbps(parts[tx_idx]) if tx_idx < len(parts) else None
                         rx_m = _parse_satinfo_speed_mbps(parts[rx_idx]) if rx_idx < len(parts) else None
-                        best = max(tx_m or 0, rx_m or 0)
-                        if best > rates_by_mac.get(mac, 0):
-                            rates_by_mac[mac] = best
+                        if tx_m or rx_m:
+                            rates_by_mac[mac] = {"rx": rx_m or 0, "tx": tx_m or 0}
             except Exception:
                 pass
         elif tool_kind == "iw":
@@ -1277,10 +1286,16 @@ def _read_backhaul_sta_rates(wifi_ifaces, wifi_tool, wifi_meta):
                     if line.startswith("Station "):
                         parts = line.split()
                         cur_mac = parts[1].lower() if len(parts) >= 2 and parts[1].count(":") == 5 else None
-                    elif cur_mac and (line.startswith("tx bitrate:") or line.startswith("rx bitrate:")):
+                    elif cur_mac and line.startswith("tx bitrate:"):
                         cand = _parse_satinfo_speed_mbps(line.split(":", 1)[1].strip())
-                        if cand and cand > rates_by_mac.get(cur_mac, 0):
-                            rates_by_mac[cur_mac] = cand
+                        if cand:
+                            entry = rates_by_mac.setdefault(cur_mac, {"rx": 0, "tx": 0})
+                            entry["tx"] = cand
+                    elif cur_mac and line.startswith("rx bitrate:"):
+                        cand = _parse_satinfo_speed_mbps(line.split(":", 1)[1].strip())
+                        if cand:
+                            entry = rates_by_mac.setdefault(cur_mac, {"rx": 0, "tx": 0})
+                            entry["rx"] = cand
             except Exception:
                 pass
     return rates_by_mac
@@ -1347,7 +1362,7 @@ def read_satelliteinfo_wifi(satinfo_bin, wifi_ifaces=None, wifi_tool=None, wifi_
         if norm:
             res.append(norm)
 
-    # Enrich Wi-Fi satellites from router's own backhaul AP radio stations when satelliteinfo omits/under-reports link rate
+    # Prefer live negotiated RX/TX rates from the router's backhaul AP radio over satelliteinfo's static/max rate
     wifi_sats = [s for s in res if s.get("backhaulType") == "wifi"]
     if wifi_sats and wifi_ifaces and wifi_tool:
         sta_rates = _read_backhaul_sta_rates(wifi_ifaces, wifi_tool, wifi_meta)
@@ -1357,14 +1372,23 @@ def read_satelliteinfo_wifi(satinfo_bin, wifi_ifaces=None, wifi_tool=None, wifi_
                 if s.get("mac"):
                     cand_macs.append(s["mac"])
                 cand_macs.extend(s.get("_matchMacs") or [])
-                best_sta = 0
+                matched_rates = None
                 for cm in cand_macs:
-                    if cm in sta_rates and sta_rates[cm] > best_sta:
-                        best_sta = sta_rates[cm]
-                if best_sta == 0 and len(wifi_sats) == 1 and len(sta_rates) == 1:
-                    best_sta = next(iter(sta_rates.values()))
-                if best_sta > s.get("backhaulSpeedMbps", 0):
-                    s["backhaulSpeedMbps"] = best_sta
+                    if cm in sta_rates:
+                        matched_rates = sta_rates[cm]
+                        break
+                if matched_rates is None and len(wifi_sats) == 1 and len(sta_rates) == 1:
+                    matched_rates = next(iter(sta_rates.values()))
+                if matched_rates:
+                    rx_m = matched_rates.get("rx", 0)
+                    tx_m = matched_rates.get("tx", 0)
+                    best_sta = max(rx_m, tx_m)
+                    if best_sta > 0:
+                        s["backhaulSpeedMbps"] = best_sta
+                        if rx_m > 0:
+                            s["backhaulRxMbps"] = rx_m
+                        if tx_m > 0:
+                            s["backhaulTxMbps"] = tx_m
 
     for s in res:
         s.pop("_matchMacs", None)

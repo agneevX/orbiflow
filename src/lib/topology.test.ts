@@ -505,7 +505,9 @@ test('convertProbeToTelemetry detects Wi-Fi backhaul via gateway MAC + brif and 
 
   assert.equal(telemetry.backhaulType, 'wifi');
   assert.equal(telemetry.backhaulIface, 'ath2');
-  assert.equal(telemetry.backhaulSpeedMbps, 867);
+  assert.equal(telemetry.backhaulSpeedMbps, 866);
+  assert.equal(telemetry.backhaulRxMbps, 866);
+  assert.equal(telemetry.backhaulTxMbps, 866);
   assert.equal(telemetry.rxBytes, 5_000_000);
   assert.equal(telemetry.txBytes, 1_200_000);
 
@@ -1350,9 +1352,92 @@ test('TrafficMonitorEngine deduplicates SSH satellites against satelliteinfo by 
     'sat-name-test',
   ]);
 
-  // Verify backhaul telemetry was merged onto the matched SSH nodes
+  // Verify backhaul telemetry was merged onto the matched SSH nodes:
+  // sat-mac-test (switched ethernet->wifi) & sat-arp-test (ssh speed=0) take satelliteinfo;
+  // sat-name-test (already had live SSH wifi rate 866) preserves its live negotiated rate instead of latching to 1733.
   assert.equal(sats.find((s) => s.id === 'sat-mac-test')?.backhaulSpeedMbps, 1733);
   assert.equal(sats.find((s) => s.id === 'sat-arp-test')?.backhaulSpeedMbps, 1200);
-  assert.equal(sats.find((s) => s.id === 'sat-name-test')?.backhaulSpeedMbps, 1733);
+  assert.equal(sats.find((s) => s.id === 'sat-name-test')?.backhaulSpeedMbps, 866);
   assert.equal(sats.find((s) => s.id === 'ap-openwrt-standalone')?.backhaulType, 'ethernet');
 });
+
+test('Wi-Fi backhaul prefers negotiated RX/TX rates over iwconfig Bit Rate and phyrate max, and omits dBm on Ethernet', () => {
+  const cfg: SatelliteConfig = {
+    id: 'sat-negotiated',
+    name: 'Living Room Orbi',
+    host: '192.168.1.5',
+    port: 22,
+    username: 'root',
+    authMethod: 'password',
+    pollIntervalSec: 5,
+    enabled: true,
+  };
+
+  // iwconfig reports radio max capability 1.733 Gb/s and satelliteinfo reports 1733 Mbps,
+  // while wlanconfig reports actual negotiated RX 866 / TX 526.5 Mbps.
+  const raw = [
+    '===META===',
+    'HOST=RBS50-Living',
+    'UPTIME=12000.00 24000.00',
+    '===SATELLITEINFO===',
+    JSON.stringify([
+      {
+        mac: 'aa:00:00:00:00:02',
+        ip: '192.168.1.5',
+        backhaul_type: '5G',
+        link_rate: '1733 Mbps',
+        rssi: '-48',
+      },
+    ]),
+    '===ROUTE===',
+    'default via 192.168.1.1 dev br0',
+    '192.168.1.1      0x1         0x2         c0:ff:ee:00:00:01     *        br0',
+    '===BRIF===',
+    'ath2|0x1',
+    '===IFACES===',
+    'ath2|up|0|unknown|5000000|1200000|1|aa:00:00:00:00:02',
+    '===BRCTL===',
+    '  1   c0:ff:ee:00:00:01   no   0.10',
+    '===WIFI_INFO===',
+    'ath2      IEEE 802.11ac  ESSID:"ORBI_BH"',
+    '          Mode:Managed  Frequency:5.745 GHz  Access Point: C0:FF:EE:00:00:02',
+    '          Bit Rate:1.733 Gb/s',
+    '===WIFI===',
+    'WIFI_IF=ath2',
+    'ADDR               AID CHAN TXRATE RXRATE RSSI MINRSSI MAXRSSI IDLE',
+    'c0:ff:ee:00:00:02    1  149   526.5M  866.7M   42      40      48    0',
+  ].join('\n');
+
+  const res = convertProbeToTelemetry(cfg, raw, null, 1_750_000_000_000);
+  assert.equal(res.telemetry.backhaulType, 'wifi');
+  assert.equal(res.telemetry.backhaulRxMbps, 867);
+  assert.equal(res.telemetry.backhaulTxMbps, 527);
+  assert.equal(res.telemetry.backhaulSpeedMbps, 867);
+
+  // parseSatelliteInfoWifi prefers tx_rate/rx_rate over phyrate and drops rssi/signalDbm on wired satellites
+  const parsed = parseSatelliteInfoWifi(
+    JSON.stringify([
+      {
+        mac: 'aa:bb:cc:00:00:10',
+        backhaul_type: '5G',
+        phyrate: '1733 Mbps',
+        tx_rate: '526 Mbps',
+        rx_rate: '866 Mbps',
+        rssi: '-55',
+      },
+      {
+        mac: 'aa:bb:cc:00:00:20',
+        backhaul_type: 'Wired',
+        link_rate: '1000 Mbps',
+        rssi: '-42',
+      },
+    ])
+  );
+  assert.equal(parsed[0].backhaulSpeedMbps, 866);
+  assert.equal(parsed[0].backhaulRxMbps, 866);
+  assert.equal(parsed[0].backhaulTxMbps, 526);
+  assert.equal(parsed[0].signalDbm, -55);
+  assert.equal(parsed[1].backhaulType, 'ethernet');
+  assert.equal(parsed[1].signalDbm, undefined);
+});
+

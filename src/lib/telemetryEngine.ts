@@ -712,17 +712,28 @@ export class TrafficMonitorEngine {
             sat.ports.find((p) => p.role === 'backhaul' && p.linkUp && p.speedMbps > 0) ||
             sat.ports.find((p) => p.linkUp && p.speedMbps > 0);
           sat.backhaulSpeedMbps = backhaulPort?.speedMbps || infoSpeed;
+          delete sat.backhaulRxMbps;
+          delete sat.backhaulTxMbps;
         } else {
           sat.backhaulSpeedMbps = infoSpeed;
+          if (info.backhaulRxMbps) sat.backhaulRxMbps = info.backhaulRxMbps;
+          if (info.backhaulTxMbps) sat.backhaulTxMbps = info.backhaulTxMbps;
         }
-      } else if (infoSpeed > 0) {
-        if (info.backhaulType === 'wifi') {
-          sat.backhaulSpeedMbps = Math.max(sat.backhaulSpeedMbps || 0, infoSpeed);
-        } else if (sat.backhaulSpeedMbps <= 0) {
+      } else if (info.backhaulType === 'wifi') {
+        // Preserve live SSH negotiated RX/TX rates instead of latching up to satelliteinfo's max PHY rate
+        if (sat.backhaulSpeedMbps <= 0 && infoSpeed > 0) {
           sat.backhaulSpeedMbps = infoSpeed;
         }
+        if (!sat.backhaulRxMbps && info.backhaulRxMbps) sat.backhaulRxMbps = info.backhaulRxMbps;
+        if (!sat.backhaulTxMbps && info.backhaulTxMbps) sat.backhaulTxMbps = info.backhaulTxMbps;
+      } else if (sat.backhaulSpeedMbps <= 0 && infoSpeed > 0) {
+        sat.backhaulSpeedMbps = infoSpeed;
       }
-      if (info.signalDbm !== undefined) sat.backhaulSignalDbm = info.signalDbm;
+      if (sat.backhaulType === 'wifi' && info.signalDbm !== undefined) {
+        sat.backhaulSignalDbm = info.signalDbm;
+      } else {
+        delete sat.backhaulSignalDbm;
+      }
       if (info.backhaulStatus) sat.backhaulStatus = info.backhaulStatus;
       if (info.model && !sat.model) sat.model = info.model;
     }
@@ -754,7 +765,9 @@ export class TrafficMonitorEngine {
         backhaulType: info.backhaulType,
         backhaulIface: info.band || (info.backhaulType === 'ethernet' ? 'Ethernet' : 'Wi-Fi'),
         backhaulSpeedMbps: info.backhaulSpeedMbps || 0,
-        ...(info.signalDbm !== undefined ? { backhaulSignalDbm: info.signalDbm } : {}),
+        ...(info.backhaulType === 'wifi' && info.backhaulRxMbps ? { backhaulRxMbps: info.backhaulRxMbps } : {}),
+        ...(info.backhaulType === 'wifi' && info.backhaulTxMbps ? { backhaulTxMbps: info.backhaulTxMbps } : {}),
+        ...(info.backhaulType === 'wifi' && info.signalDbm !== undefined ? { backhaulSignalDbm: info.signalDbm } : {}),
         ...(info.backhaulStatus ? { backhaulStatus: info.backhaulStatus } : {}),
         rxBps: 0,
         txBps: 0,

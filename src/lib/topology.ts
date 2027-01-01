@@ -353,26 +353,45 @@ function normalizeSatelliteInfoRecord(rec: Record<string, unknown>): SatelliteIn
 
   if (!macStr && !ipStr && !rawName) return null;
 
-  const speedCandidates = [
+  const txRate = parseSatelliteInfoSpeedMbps(normRec.tx_rate ?? normRec.backhaul_tx_rate);
+  const rxRate = parseSatelliteInfoSpeedMbps(normRec.rx_rate ?? normRec.backhaul_rx_rate);
+  const hasNegotiatedTxRx = Boolean((txRate && txRate > 0) || (rxRate && rxRate > 0));
+
+  const linkCandidates = [
     normRec.link_rate,
     normRec.linkrate,
-    normRec.phyrate,
-    normRec.phy_rate,
     normRec.backhaul_link_rate,
     normRec.backhaul_speed,
     normRec.backhaulspeedmbps,
     normRec.speed,
-    normRec.tx_rate,
-    normRec.rx_rate,
     normRec.rate,
   ]
     .map((v) => parseSatelliteInfoSpeedMbps(v))
     .filter((v): v is number => v !== undefined && v > 0);
-  const bestSpeed = speedCandidates.length > 0 ? Math.max(...speedCandidates) : undefined;
 
-  const rawSignal = parseSatelliteInfoNumeric(
-    normRec.rssi ?? normRec.signal ?? normRec.signal_dbm ?? normRec.signaldbm ?? normRec.backhaul_rssi
-  );
+  const phyCandidates = [normRec.phyrate, normRec.phy_rate]
+    .map((v) => parseSatelliteInfoSpeedMbps(v))
+    .filter((v): v is number => v !== undefined && v > 0);
+
+  // Prefer actual negotiated TX/RX rates over generic link_rate, and only use phyrate as last resort
+  const bestSpeed = hasNegotiatedTxRx
+    ? Math.max(txRate || 0, rxRate || 0)
+    : linkCandidates.length > 0
+      ? Math.max(...linkCandidates)
+      : phyCandidates.length > 0
+        ? Math.max(...phyCandidates)
+        : undefined;
+
+  const rawSignal =
+    backhaulType === 'wifi'
+      ? parseSatelliteInfoNumeric(
+          normRec.rssi ??
+            normRec.signal ??
+            normRec.signal_dbm ??
+            normRec.signaldbm ??
+            normRec.backhaul_rssi
+        )
+      : undefined;
   // Orbi sometimes reports positive RSSI (SNR-like) or negative dBm
   const signalDbm =
     rawSignal !== undefined
@@ -401,6 +420,8 @@ function normalizeSatelliteInfoRecord(rec: Record<string, unknown>): SatelliteIn
     backhaulType,
     backhaulStatus: statusStr,
     backhaulSpeedMbps: bestSpeed,
+    ...(rxRate && rxRate > 0 ? { backhaulRxMbps: rxRate } : {}),
+    ...(txRate && txRate > 0 ? { backhaulTxMbps: txRate } : {}),
     signalDbm,
     band: bandField,
   };
@@ -427,17 +448,28 @@ function deduplicateSatelliteInfoEntries(entries: SatelliteInfoEntry[]): Satelli
     if (!existing.name && entry.name) existing.name = entry.name;
     if (!existing.model && entry.model) existing.model = entry.model;
     if (!existing.band && entry.band) existing.band = entry.band;
-    if (existing.signalDbm === undefined && entry.signalDbm !== undefined) {
+    if (
+      existing.backhaulType === 'wifi' &&
+      existing.signalDbm === undefined &&
+      entry.signalDbm !== undefined
+    ) {
       existing.signalDbm = entry.signalDbm;
     }
     if (!existing.backhaulStatus && entry.backhaulStatus) {
       existing.backhaulStatus = entry.backhaulStatus;
     }
+    const existingHasTxRx = Boolean(existing.backhaulRxMbps || existing.backhaulTxMbps);
+    const entryHasTxRx = Boolean(entry.backhaulRxMbps || entry.backhaulTxMbps);
     const curSpeed = existing.backhaulSpeedMbps || 0;
     const nextSpeed = entry.backhaulSpeedMbps || 0;
-    if (nextSpeed > curSpeed) {
+    if ((entryHasTxRx && !existingHasTxRx) || (entryHasTxRx === existingHasTxRx && nextSpeed > curSpeed)) {
       existing.backhaulSpeedMbps = nextSpeed;
       existing.backhaulType = entry.backhaulType;
+      if (entry.backhaulRxMbps) existing.backhaulRxMbps = entry.backhaulRxMbps;
+      if (entry.backhaulTxMbps) existing.backhaulTxMbps = entry.backhaulTxMbps;
+    }
+    if (existing.backhaulType !== 'wifi') {
+      delete existing.signalDbm;
     }
   }
   return result;
@@ -1544,11 +1576,12 @@ export function buildTopologyGraph(
     const satRx = sat.rxBps > 0 ? sat.rxBps : childRxSum;
     const satTx = sat.txBps > 0 ? sat.txBps : childTxSum;
     const satActive = hasTangibleTraffic(satRx, satTx);
-    const backhaulLabel = formatLinkSpeed(
-      sat.backhaulSpeedMbps,
-      sat.backhaulType,
-      sat.connected
-    );
+    const backhaulLabel =
+      sat.backhaulType === 'wifi' && (sat.backhaulRxMbps || sat.backhaulTxMbps)
+        ? sat.connected
+          ? formatWifiRatesLabel(sat.backhaulRxMbps, sat.backhaulTxMbps, sat.backhaulSpeedMbps)
+          : 'Down'
+        : formatLinkSpeed(sat.backhaulSpeedMbps, sat.backhaulType, sat.connected);
 
     nodes.push({
       id: satNodeId,
